@@ -39,6 +39,7 @@ const {
   ReloadWait,
   RELOAD_NOTE,
   RELOAD_RETRY_MS,
+  errorText,
 } = await import(
   new URL(
     `./ramses-rf-ui-home.js${new URL(import.meta.url).search}`,
@@ -85,7 +86,10 @@ const ACTIONS = {
   remove: {
     label: "Remove",
     service: "remove_discovered_device",
-    confirm: "Remove %s from the schema and its entities?",
+    confirm:
+      "Remove %s from the schema? RAMSES RF stops using it. Its device and " +
+      "entities stay in Home Assistant: delete the device there if you do " +
+      "not need it any more.",
   },
 };
 
@@ -247,6 +251,8 @@ class SettingsView {
     this._flash = null;
     this._started = false;
     this._waiting = false;
+    // Whether the open flow was closed because the panel went away.
+    this._closed = false;
   }
 
   set hass(hass) {
@@ -268,6 +274,10 @@ class SettingsView {
       this._waiting = true;
       return;
     }
+    if (this._closed && !this._busy) {
+      await this._reopen();
+      return;
+    }
     if (this._started) {
       this._render();
       return;
@@ -280,7 +290,30 @@ class SettingsView {
 
   /** Called when the panel goes away: close any open flow. */
   async close() {
+    this._closed ||= Boolean(this._flowId);
     await this._deleteFlow();
+  }
+
+  /**
+   * The panel is back: Home Assistant takes it off a page that is hidden
+   * for some minutes, and puts the same one back. The form still there
+   * could not be saved, its flow is closed: open its section again.
+   */
+  async _reopen() {
+    this._closed = false;
+    const typed = this._step?.type === "form";
+    this._message = null;
+    await this._run(async () => {
+      await this._openSection(this._section);
+      if (typed) {
+        this._message = {
+          error: false,
+          text:
+            "This page was hidden for a while, so the settings were loaded " +
+            "again. Anything you had not saved is gone.",
+        };
+      }
+    });
   }
 
   _t(key, placeholders) {
@@ -985,7 +1018,8 @@ class RamsesRfUiPanel extends HTMLElement {
   /**
    * Send a schema change; RAMSES RF reloads, so fetch the tree after.
    * The open dialog closes, unless `onSaved` is given: it then stays
-   * open, and `onSaved` brings it up to date.
+   * open, and `onSaved` brings it up to date. A dialog that is opened
+   * while this waits for RAMSES RF is another one: it is left alone.
    */
   async _sendZoneChange(msg, onSaved = null) {
     this._treeNote = null;
@@ -997,27 +1031,30 @@ class RamsesRfUiPanel extends HTMLElement {
       a.note = null;
       this._render();
     }
+    const mine = () => a !== null && this._openDialog() === a;
     try {
       await this._write(msg);
       if (a && onSaved) {
         a.busy = false;
         onSaved(a);
-      } else this._assign = null;
-      this._addZone = null;
-      this._renameZone = null;
-      this._render();
+      } else if (mine()) {
+        this._assign = null;
+        this._addZone = null;
+        this._renameZone = null;
+      }
       for (const wait of [3000, 10000, 30000]) {
         setTimeout(() => this._load(), wait);
       }
     } catch (err) {
-      const text = err?.message || String(err);
-      const open = this._openDialog();
-      if (open) {
-        open.busy = false;
-        open.error = text;
+      const text = errorText(err);
+      if (mine()) {
+        a.busy = false;
+        a.error = text;
       } else this._treeNote = text;
-      this._render();
     }
+    // Not over what is typed in that other dialog.
+    if (this._openDialog() && !mine()) this._refresh();
+    else this._render();
   }
 
   _saveAssign() {
@@ -1132,7 +1169,7 @@ class RamsesRfUiPanel extends HTMLElement {
       await this._hass.callService(DOMAIN, service, {});
       result.note = `${action.label}: ${action.done}`;
     } catch (err) {
-      result.error = `${action.label}: ${err?.message || err}`;
+      result.error = `${action.label}: ${errorText(err)}`;
     }
     this._gatewayAction = result;
     this._render();
@@ -1225,7 +1262,8 @@ class RamsesRfUiPanel extends HTMLElement {
         `Delete zone ${index} of ${controller}? Its devices move to the ` +
           "orphans (orphans_heat) in the system schema, and RAMSES RF " +
           "reloads. Only the schema changes: the controller and the " +
-          "devices are not changed.",
+          "devices are not changed. The zone's own device stays in Home " +
+          "Assistant: delete it there if you do not need it any more.",
       )
     )
       return;
@@ -1265,7 +1303,7 @@ class RamsesRfUiPanel extends HTMLElement {
 
   /** Show the order as it still is, and why it was not saved. */
   async _orderNotSaved(what, err) {
-    this._treeNote = `Could not save the ${what} order: ${err?.message || err}`;
+    this._treeNote = `Could not save the ${what} order: ${errorText(err)}`;
     await this._load();
     this._render();
   }
@@ -1556,7 +1594,7 @@ class RamsesRfUiPanel extends HTMLElement {
     this._busy.add(deviceId);
     this._render();
     try {
-      const res = await this._hass.callWS({
+      const res = await this._write({
         type: "ramses_extras/ramses_rf_ui/health/weak_signal",
         device_id: deviceId,
         action,
@@ -1567,7 +1605,7 @@ class RamsesRfUiPanel extends HTMLElement {
             "cannot be suppressed: it was dismissed instead."
           : null;
     } catch (err) {
-      this._error = `${def.label} ${deviceId}: ${err?.message || err}`;
+      this._error = `${def.label} ${deviceId}: ${errorText(err)}`;
     } finally {
       this._busy.delete(deviceId);
       await this._load();
@@ -1610,7 +1648,7 @@ class RamsesRfUiPanel extends HTMLElement {
       if (action === "accept" && owner)
         await this._saveOwner(deviceId, owner, setRoot);
     } catch (err) {
-      this._error = `${def.label} ${deviceId}: ${err?.message || err}`;
+      this._error = `${def.label} ${deviceId}: ${errorText(err)}`;
     } finally {
       this._busy.delete(deviceId);
       await this._load();
@@ -1620,14 +1658,14 @@ class RamsesRfUiPanel extends HTMLElement {
   /** Put an owner name on a device in the schema (`_owner`). */
   async _saveOwner(deviceId, owner, setRoot = false) {
     try {
-      await this._hass.callWS({
+      await this._write({
         type: "ramses_extras/ramses_rf_ui/devices/owner",
         device_id: deviceId,
         owner,
         set_root: setRoot,
       });
     } catch (err) {
-      this._error = `Owner of ${deviceId}: ${err?.message || err}`;
+      this._error = `Owner of ${deviceId}: ${errorText(err)}`;
     }
   }
 
@@ -1899,7 +1937,12 @@ class RamsesRfUiPanel extends HTMLElement {
         }`;
     // A missing owner is not offered on a new device: Accept sets it.
     const wrong = own ? !owners.includes(own) : d.status !== "new";
-    if (owners.length > 1 || wrong) return choose("data-set-owner", own);
+    // While it is saved: the one picked, not yet in the schema.
+    if (owners.length > 1 || wrong)
+      return choose(
+        "data-set-owner",
+        (busy && this._owners.get(d.device_id)) || own,
+      );
     return own ? esc(own) : '<span class="muted">–</span>';
   }
 
@@ -2194,12 +2237,17 @@ class RamsesRfUiPanel extends HTMLElement {
     root.querySelectorAll("[data-set-owner]").forEach((i) =>
       i.addEventListener("change", async () => {
         const id = i.dataset.setOwner;
+        const owner = i.value;
         // Done choosing: let the row update.
         i.blur();
         this._busy.add(id);
         this._error = null;
         this._ownerFixed.add(id);
-        await this._saveOwner(id, i.value);
+        this._owners.set(id, owner);
+        // It may wait for RAMSES RF to finish reloading.
+        this._render();
+        await this._saveOwner(id, owner);
+        this._owners.delete(id);
         this._busy.delete(id);
         await this._load();
       }),
