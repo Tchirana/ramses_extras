@@ -84,6 +84,7 @@ from .zone_assign import (
     add_zone,
     assign_to_zone,
     delete_zone,
+    is_ventilation,
     remove_from_zone,
     rename_zone,
     set_device_name,
@@ -728,23 +729,30 @@ def _with_schema(devices: list[_Entry], schema: Any) -> list[_Entry]:
     """Add what the schema has on each scan entry.
 
     The scan data only has what was seen in the packets: not the
-    ``_owner`` of the schema entry, nor the controller and zone the
-    device was put in.
+    ``_owner`` of the schema entry, nor the controller and zone or the
+    fan the device was put under.  Its ``faked`` is only set for a
+    remote added with the ramses_cc action, so the schema's counts too.
     """
     schema = schema if isinstance(schema, dict) else {}
     placed = placements(schema)
     out = []
     for device in devices:
-        entry = schema.get(device.get("device_id"))
-        owner = entry.get("_owner") if isinstance(entry, dict) else None
-        ctl_id, index = placed.get(str(device.get("device_id")), (None, None))
+        dev_id = str(device.get("device_id"))
+        entry = schema.get(dev_id)
+        traits = entry if isinstance(entry, dict) else {}
+        owner = traits.get("_owner")
+        parent_id, index = placed.get(dev_id, (None, None))
         out.append(
             {
                 **device,
                 "in_schema": isinstance(entry, dict),
                 "schema_owner": owner if isinstance(owner, str) else None,
-                "schema_bound_to": ctl_id,
+                "schema_bound_to": parent_id,
                 "schema_zone_index": index,
+                "faked": bool(device.get("faked")) or traits.get("_faked") is True,
+                "ventilation": is_ventilation(
+                    schema, dev_id, device.get("likely_type")
+                ),
             }
         )
     return out

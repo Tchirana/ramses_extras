@@ -594,10 +594,16 @@ export const findDeviceNode = (tree, id) => {
   );
 };
 
+/**
+ * A device of a zone or system, or one of Other devices.
+ *
+ * @param {string|null} editMode "zoned" in a zone, "unassigned" for one to
+ *   add to a zone, "rename" for one that only gets a name, or null.
+ */
 const deviceRow = (hass, dev, editMode = null, below = null) => {
   // A learned device is not in the schema: nothing to move or take out.
   const edit = dev.learned ? null : editMode;
-  const assignable = edit !== null;
+  const assignable = edit === "zoned" || edit === "unassigned";
   const states = statesOf(hass, dev.entities);
   const r = readings(states);
   const bits = [];
@@ -616,7 +622,10 @@ const deviceRow = (hass, dev, editMode = null, below = null) => {
                 )}</span>`
               : ""
           }<button class="assign-btn" data-assign="${esc(dev.id)}">Add to zone</button>`
-        : "";
+        : edit === "rename"
+          ? `<button class="assign-btn" data-rename-device="${esc(dev.id)}"
+              title="Set the name of this device in the schema (_name)">Rename</button>`
+          : "";
   return `<li ${deviceTarget(hass, states)} class="${states.length ? "click" : ""}" ${
     assignable
       ? `draggable="true" data-drag-device="${esc(dev.id)}" title="${
@@ -1555,20 +1564,26 @@ export const renderHome = (hass, tree, error, selected = "all", opts = {}) => {
     parts.unshift(`<div class="home-tools">${tools.join("")}</div>`);
   const canAssign =
     Boolean(opts.editable) && tree.systems.some((s) => s.zones.length);
+  const canGoInZone = (d) => canAssign && !d.ventilation;
+  const editModeOf = (d) =>
+    canGoInZone(d) ? "unassigned" : opts.editable ? "rename" : null;
   // Also empty when editable: a zone device dropped here is taken out.
   if ((others.length || canAssign) && pick === "all") {
     parts.push(`<section class="system" ${canAssign ? "data-drop-other" : ""}>
         <div class="system-head"><div class="system-name">Other devices</div></div>
         ${
           canAssign
-            ? `<p class="muted hint">Drag a device onto its zone, or use Add to zone.
-              Drop a zone's device here to take it out of its zone.</p>`
+            ? `<p class="muted hint">${
+                others.length && !others.some(canGoInZone)
+                  ? ""
+                  : "Drag a device onto its zone, or use Add to zone. "
+              }Drop a zone's device here to take it out of its zone.</p>`
             : ""
         }
         <ul class="devs system-devs">${
           others.length
             ? others
-                .map((d) => deviceRow(hass, d, canAssign ? "unassigned" : null))
+                .map((d) => deviceRow(hass, d, editModeOf(d)))
                 .join("")
             : '<li class="muted">None</li>'
         }</ul>
