@@ -13,7 +13,9 @@ water sensor) did.  ramses_cc does all of that.  This only
 
 Which Home Assistant sensor each one takes its temperature from is saved
 in Home Assistant's storage
-(``.storage/ramses_extras_ramses_rf_ui_faked``).
+(``.storage/ramses_extras_ramses_rf_ui_faked``).  So are the type, name
+and zone of each: a controller keeps a sensor that was bound when the
+schema is cleared, so :func:`restore_sensor` can put it back as it was.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 from ramses_rf.const import SZ_SENSOR
 
-from .accept_gate import SZ_OWNER, root_owner
+from .accept_gate import SZ_DISABLED, SZ_OWNER, SZ_SKIPPED, root_owner
 from .cc import CC_DOMAIN, CcCoordinator, loaded_coordinator
 from .const import SZ_CLASS_TRAIT
 from .health import CONF_SCHEMA
@@ -59,6 +61,10 @@ STORE_KEY: Final = "ramses_extras_ramses_rf_ui_faked"
 STORE_VERSION: Final = 1
 DATA_KEY: Final = "ramses_extras_ramses_rf_ui_faked_feed"
 SZ_SOURCES: Final = "sources"
+SZ_SENSORS: Final = "sensors"
+SZ_TYPE: Final = "type"
+SZ_NAME: Final = "name"
+SZ_ZONE: Final = "zone"
 SZ_FAKED: Final = "_faked"
 
 ACTION_BIND: Final = "bind_device"
@@ -153,10 +159,19 @@ def sensor_kind(schema: Mapping[str, Any], dev_id: str) -> str | None:
     traits = schema.get(dev_id)
     if not is_faked(traits) or not isinstance(traits, Mapping):
         return None
-    device_class = str(traits.get(SZ_CLASS_TRAIT) or "").upper()
-    if device_class in KINDS[KIND_DHW].types:
+    return _kind_of_type(_device_type(traits))
+
+
+def _device_type(traits: Mapping[str, Any]) -> str:
+    """Return the device type (``_class``) in a schema entry."""
+    return str(traits.get(SZ_CLASS_TRAIT) or "").upper()
+
+
+def _kind_of_type(device_type: str) -> str | None:
+    """Return the kind of temperature sensor a device type is, if any."""
+    if device_type in KINDS[KIND_DHW].types:
         return KIND_DHW
-    return KIND_ROOM if zone_role(device_class) == ROLE_SENSOR else None
+    return KIND_ROOM if zone_role(device_type) == ROLE_SENSOR else None
 
 
 def placed_in(schema: Mapping[str, Any], dev_id: str) -> str | None:
@@ -233,6 +248,39 @@ def add_sensor(
     orphans = new.get(SZ_ORPHANS_HEAT)
     new[SZ_ORPHANS_HEAT] = [*(orphans if isinstance(orphans, list) else []), dev_id]
     return new
+
+
+def restore_sensor(
+    schema: Mapping[str, Any], dev_id: str, was: Mapping[str, str], zone_id: str
+) -> dict[str, Any]:
+    """Return a copy of a schema with a faked sensor that was in it before.
+
+    :param schema: The ramses_cc system schema.
+    :type schema: Mapping[str, Any]
+    :param dev_id: The sensor: it can be there, but not as a faked one.
+    :type dev_id: str
+    :param was: Its ``type`` and ``name``; the name is not used when it
+        has one now.
+    :type was: Mapping[str, str]
+    :param zone_id: Where to put it, see :func:`place_sensor`.
+    :type zone_id: str
+    :returns: The new schema; the given one is not changed.
+    :rtype: dict[str, Any]
+    :raises ZoneAssignError: When it cannot go there.
+    """
+    old = schema.get(dev_id)
+    traits = {
+        **(old if isinstance(old, dict) else {}),
+        SZ_CLASS_TRAIT: was[SZ_TYPE],
+        SZ_FAKED: True,
+        SZ_OWNER: root_owner(schema),
+    }
+    # Nothing is sent for a device that is switched off.
+    traits.pop(SZ_DISABLED, None)
+    traits.pop(SZ_SKIPPED, None)
+    if was[SZ_NAME] and not traits.get(SZ_ZONE_NAME):
+        traits[SZ_ZONE_NAME] = was[SZ_NAME]
+    return place_sensor({**schema, dev_id: traits}, dev_id, zone_id)
 
 
 def place_sensor(
@@ -396,6 +444,9 @@ class FakedSensorFeed:
         self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY)
         # Faked sensor -> the Home Assistant sensor it repeats.
         self.sources: dict[str, str] = {}
+        # Faked sensor -> its type, name and the zone it was last in, also
+        # once the schema that had them is cleared.
+        self.sensors: dict[str, dict[str, str]] = {}
         # Faked sensor -> the last temperature sent, and when.
         self._sent: dict[str, tuple[float, datetime]] = {}
         # Faked sensor -> why nothing is sent now.
@@ -412,6 +463,16 @@ class FakedSensorFeed:
         sources = data.get(SZ_SOURCES)
         if isinstance(sources, dict):
             self.sources = {str(d): str(e) for d, e in sources.items() if e}
+        sensors = data.get(SZ_SENSORS)
+        if isinstance(sensors, dict):
+            self.sensors = {
+                str(dev_id): {
+                    key: str(known.get(key) or "")
+                    for key in (SZ_TYPE, SZ_NAME, SZ_ZONE)
+                }
+                for dev_id, known in sensors.items()
+                if isinstance(known, dict) and known.get(SZ_TYPE)
+            }
         self._hass.data[DATA_KEY] = self
         self._unsub = async_track_time_interval(
             self._hass, self.async_check, FEED_CHECK
@@ -446,24 +507,67 @@ class FakedSensorFeed:
             self.sources[dev_id] = entity_id
         else:
             self.sources.pop(dev_id, None)
-        await self._store.async_save({SZ_SOURCES: dict(sorted(self.sources.items()))})
+        await self._async_save()
         await self.async_check()
+
+    async def async_forget(self, dev_id: str) -> None:
+        """Forget a faked sensor that was removed.
+
+        :param dev_id: The faked sensor.
+        :type dev_id: str
+        :rtype: None
+        """
+        for known in (self.sources, self.sensors, self._sent, self._problems):
+            known.pop(dev_id, None)
+        await self._async_save()
+
+    async def _async_save(self) -> None:
+        """Save what must outlive a restart and a cleared schema."""
+        await self._store.async_save(
+            {
+                SZ_SOURCES: dict(sorted(self.sources.items())),
+                SZ_SENSORS: dict(sorted(self.sensors.items())),
+            }
+        )
+
+    async def _async_remember(self, schema: Mapping[str, Any]) -> None:
+        """Remember what the faked sensors in a schema are.
+
+        One that is no longer there, or no longer faked there, is kept.
+        So is the zone of one that is in no zone now.
+        """
+        found = {
+            dev_id: {
+                SZ_TYPE: _device_type(traits),
+                SZ_NAME: str(traits.get(SZ_ZONE_NAME) or ""),
+                SZ_ZONE: placed_in(schema, dev_id)
+                or self.sensors.get(dev_id, {}).get(SZ_ZONE, ""),
+            }
+            for dev_id, traits in schema.items()
+            if sensor_kind(schema, dev_id)
+        }
+        if (sensors := {**self.sensors, **found}) != self.sensors:
+            self.sensors = sensors
+            await self._async_save()
 
     async def async_check(self, _now: datetime | None = None) -> None:
         """Send the temperatures that changed, or are due for a repeat.
+
+        Also remembers the faked sensors that the schema has now.
 
         :param _now: Unused; the time of the check.
         :type _now: datetime | None
         :rtype: None
         """
         # A send can take longer than the time between two checks.
-        if self._busy or not self.sources:
+        if self._busy:
             return
         # Looked up each time: ramses_cc makes a new one when it reloads.
         if (coordinator := loaded_coordinator(self._hass)) is None:
             return
         self._busy = True
         try:
+            await self._async_remember(coordinator.entry.options.get(CONF_SCHEMA) or {})
             for dev_id, source in list(self.sources.items()):
                 await self._async_send(coordinator, dev_id, source)
         finally:
@@ -540,6 +644,30 @@ class FakedSensorFeed:
                 "problem": self._problems.get(dev_id),
             }
         return found
+
+    def restorable(self, schema: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Return the faked sensors that are no longer in a schema.
+
+        Also one that is there, but not as a faked sensor: a controller
+        can report it, and RAMSES RF then takes it for a real one.  Not
+        one that never was in a zone: no controller has it.
+
+        :param schema: The ramses_cc system schema.
+        :type schema: Mapping[str, Any]
+        :returns: Of each its ``id``, ``kind``, ``type``, ``name``, the
+            ``zone`` it was in, and the ``source`` it had.
+        :rtype: list[dict[str, Any]]
+        """
+        return [
+            {
+                "id": dev_id,
+                "kind": _kind_of_type(was[SZ_TYPE]),
+                **was,
+                "source": self.sources.get(dev_id),
+            }
+            for dev_id, was in self.sensors.items()
+            if was[SZ_ZONE] and sensor_kind(schema, dev_id) is None
+        ]
 
 
 def get_feed(hass: HomeAssistant) -> FakedSensorFeed | None:

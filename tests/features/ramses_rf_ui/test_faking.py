@@ -33,6 +33,8 @@ START = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 ws_faked_add = inspect.unwrap(websocket_commands.ws_faked_add)
 ws_faked_bind = inspect.unwrap(websocket_commands.ws_faked_bind)
 ws_faked_source = inspect.unwrap(websocket_commands.ws_faked_source)
+ws_faked_restore = inspect.unwrap(websocket_commands.ws_faked_restore)
+ws_faked_forget = inspect.unwrap(websocket_commands.ws_faked_forget)
 
 
 def _schema() -> dict[str, Any]:
@@ -432,6 +434,13 @@ async def test_feed_waits_while_ramses_cc_reloads_or_a_send_is_running() -> None
     assert len(await house.check(feed)) == 1
 
 
+# What is saved of the two faked sensors of the schema.
+REMEMBERED = {
+    ROOM: {"type": "THM", "name": "", "zone": f"{CTL}_00"},
+    WATER: {"type": "DHW", "name": "", "zone": f"{CTL}_HW"},
+}
+
+
 async def test_feed_loads_and_saves_its_sources() -> None:
     # Arrange: an entry without a sensor is left out
     house = _House(_placed())
@@ -452,13 +461,15 @@ async def test_feed_loads_and_saves_its_sources() -> None:
     # A new source is saved and sent at once; without one nothing is
     await feed.async_set_source(ROOM, "sensor.attic")
     assert house.store.async_save.await_args.args == (
-        {"sources": {ROOM: "sensor.attic"}},
+        {"sources": {ROOM: "sensor.attic"}, "sensors": REMEMBERED},
     )
     assert feed.status(house.schema)[ROOM]["problem"] == "sensor.attic does not exist."
     await feed.async_set_source(ROOM, HALL)
     assert house.calls() == [("put_room_temp", ROOM_ENTITY, 20.0)]
     await feed.async_set_source(ROOM, None)
-    assert house.store.async_save.await_args.args == ({"sources": {}},)
+    assert house.store.async_save.await_args.args == (
+        {"sources": {}, "sensors": REMEMBERED},
+    )
     # Stopped; Home Assistant wants None from an unload
     assert feed.async_stop() is None
     stop.assert_called_once_with()
@@ -564,6 +575,24 @@ async def test_ws_faked_add() -> None:
     assert house.schema["orphans_heat"] == ["03:003000"]
     assert feed.sources == {"03:003000": HALL}
     assert house.calls() == []
+
+
+async def test_ws_faked_add_with_a_schema_that_is_refused() -> None:
+    # Arrange
+    house = _House(_schema())
+    _with_layout(house)
+    feed = house.feed({})
+    conn = _Connection()
+    msg = {"id": 1, "device_type": "THM", "source": HALL}
+
+    # Act
+    with patch.object(websocket_commands, "_schema_problem", return_value="no"):
+        await ws_faked_add(house.hass, conn, msg)
+
+    # Assert: no source is saved for a sensor that is not there
+    assert conn.errors == [("invalid_schema", "no")]
+    assert house.schema == _schema()
+    assert feed.sources == {}
 
 
 async def test_ws_faked_bind() -> None:
@@ -930,3 +959,241 @@ def test_ws_discovery_devices_faked_as_in_the_schema() -> None:
     # Assert
     faked_ids = [d["device_id"] for d in conn.results[0]["devices"] if d["faked"]]
     assert faked_ids == [ROOM, "37:000001"]
+
+
+# ---- Restored after the schema was cleared ----------------------------
+
+
+def _cleared(sensor: str | None = None, **traits: Any) -> dict[str, Any]:
+    """Return a schema that was cleared, and has its zones again."""
+    zone = {"sensor": sensor} if sensor else {}
+    schema = {
+        "_owner": "home",
+        "main_tcs": CTL,
+        CTL: {"_owner": "home", "zones": {"00": zone, "01": {}}},
+    }
+    return {**schema, ROOM: traits} if traits else schema
+
+
+@pytest.mark.parametrize(
+    ("traits", "name"),
+    [
+        # Not there, or there as a real one: named, or switched off.
+        ({}, "Hall"),
+        ({"_owner": "home", "_class": "TRV"}, "Hall"),
+        ({"_owner": "not-me", "_name": "Attic"}, "Attic"),
+        ({"_disabled": True, "_skipped": True}, "Hall"),
+    ],
+)
+@pytest.mark.parametrize("reported", [None, ROOM])
+def test_restore_sensor(
+    reported: str | None, traits: dict[str, Any], name: str
+) -> None:
+    # Arrange
+    schema = _cleared(reported, **traits)
+    before = copy.deepcopy(schema)
+
+    # Act
+    new = faking.restore_sensor(
+        schema, ROOM, {"type": "THM", "name": "Hall"}, f"{CTL}_00"
+    )
+
+    # Assert: as it was, and nothing else has changed
+    assert new.pop(ROOM) == {
+        "_class": "THM",
+        "_faked": True,
+        "_owner": "home",
+        "_name": name,
+    }
+    assert new == _cleared(ROOM)
+    assert schema == before
+
+
+def test_restore_sensor_without_a_name() -> None:
+    new = faking.restore_sensor(
+        _cleared(), ROOM, {"type": "THM", "name": ""}, f"{CTL}_01"
+    )
+    assert "_name" not in new[ROOM]
+    assert new[CTL]["zones"]["01"] == {"sensor": ROOM}
+
+
+def _tree(house: _House) -> dict[str, Any]:
+    """Return the tree the panel gets."""
+    conn = _Connection()
+    websocket_commands.ws_systems_tree(house.hass, conn, {"id": 1})
+    return conn.results[0]
+
+
+async def test_a_faked_sensor_is_restored_after_the_schema_was_cleared() -> None:
+    # Arrange: both send; then the schema is cleared, Home Assistant
+    # restarts, and the zones are back, without a word of the sensor
+    schema = _placed()
+    schema[ROOM]["_name"] = "Hall"
+    house = _House(schema)
+    _with_layout(house)
+    feed = house.feed({ROOM: HALL, WATER: HALL})
+    assert len(await house.check(feed)) == 2
+    assert _tree(house)["faked_restorable"] == []
+    house.entry.options = {"schema": {}}
+    await house.check(feed)
+    house.store.async_load.return_value = house.store.async_save.await_args.args[0]
+    feed = house.feed({})
+    with patch.object(faking, "async_track_time_interval"):
+        await feed.async_start()
+    house.entry.options = {"schema": _cleared()}
+    assert await house.check(feed) == []
+
+    # Act: it is offered with all it had
+    room, water = _tree(house)["faked_restorable"]
+    assert room == {
+        "id": ROOM,
+        "kind": "room",
+        "type": "THM",
+        "name": "Hall",
+        "zone": f"{CTL}_00",
+        "source": HALL,
+    }
+    assert (water["id"], water["kind"]) == (WATER, "dhw")
+    conn = _Connection()
+    house.now += timedelta(minutes=1)
+    msg = {"id": 2, "device_id": ROOM, "zone_id": room["zone"], "source": HALL}
+    with patch.object(faking.dt_util, "utcnow", side_effect=lambda: house.now):
+        await ws_faked_restore(house.hass, conn, msg)
+
+    # Assert: faked in its zone, and its temperature is sent again
+    assert not conn.errors
+    assert conn.results == [{"schema": house.schema}]
+    assert faking.placed_in(house.schema, ROOM) == f"{CTL}_00"
+    assert faking.sensor_kind(house.schema, ROOM) == "room"
+    assert house.calls() == [("put_room_temp", ROOM_ENTITY, 20.0)]
+    assert [s["id"] for s in _tree(house)["faked_restorable"]] == [WATER]
+
+
+async def test_ws_faked_restore_in_another_zone_with_another_source() -> None:
+    # Arrange
+    house = _House(_placed())
+    _with_layout(house)
+    house.states["sensor.attic"] = _state("18")
+    feed = house.feed({ROOM: HALL})
+    await house.check(feed)
+    house.entry.options = {"schema": _cleared()}
+
+    # Act
+    conn = _Connection()
+    msg = {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_01", "source": "sensor.attic"}
+    await ws_faked_restore(house.hass, conn, msg)
+
+    # Assert
+    assert not conn.errors
+    assert faking.placed_in(house.schema, ROOM) == f"{CTL}_01"
+    assert feed.sources == {ROOM: "sensor.attic"}
+    assert house.calls()[-1] == ("put_room_temp", ROOM_ENTITY, 18.0)
+
+
+@pytest.mark.parametrize(
+    ("dev_id", "zone_id", "source", "problem", "code"),
+    [
+        # Never faked, still faked; a zone with a sensor, a controller that
+        # is not there; its own temperature as the source.
+        (THERMOSTAT, f"{CTL}_00", HALL, None, "not_found"),
+        (WATER, f"{CTL}_HW", HALL, None, "not_found"),
+        (ROOM, f"{CTL}_01", HALL, None, "sensor_taken"),
+        (ROOM, f"{CTL2}_00", HALL, None, "not_found"),
+        (ROOM, f"{CTL}_00", ROOM_ENTITY, None, "invalid_source"),
+        (ROOM, f"{CTL}_00", None, "ramses_rf refuses it", "invalid_schema"),
+    ],
+)
+async def test_ws_faked_restore_refused(
+    dev_id: str, zone_id: str, source: str | None, problem: str | None, code: str
+) -> None:
+    # Arrange
+    house = _House(_placed())
+    _with_layout(house)
+    feed = house.feed({ROOM: HALL})
+    await house.check(feed)
+    now = _cleared() | {WATER: _schema()[WATER]}
+    now[CTL]["zones"]["01"] = {"sensor": THERMOSTAT}
+    house.entry.options = {"schema": copy.deepcopy(now)}
+    conn = _Connection()
+    msg = {"id": 1, "device_id": dev_id, "zone_id": zone_id, "source": source}
+
+    # Act
+    with patch.object(websocket_commands, "_schema_problem", return_value=problem):
+        await ws_faked_restore(house.hass, conn, msg)
+
+    # Assert: nothing has changed, it can still be restored
+    assert [c for c, _ in conn.errors] == [code]
+    assert not conn.results
+    assert house.schema == now
+    assert feed.sources == {ROOM: HALL}
+    assert [s["id"] for s in feed.restorable(now)] == [ROOM]
+
+
+async def test_ws_faked_forget() -> None:
+    # Arrange: both removed from the schema
+    house = _House(_placed())
+    feed = house.feed({ROOM: HALL, WATER: HALL})
+    await house.check(feed)
+    house.entry.options = {"schema": _cleared()}
+    assert [s["id"] for s in feed.restorable(house.schema)] == [ROOM, WATER]
+    conn = _Connection()
+
+    # Act
+    await ws_faked_forget(house.hass, conn, {"id": 1, "device_id": ROOM})
+
+    # Assert: the other one is still remembered
+    assert conn.results == [None]
+    assert [s["id"] for s in feed.restorable(house.schema)] == [WATER]
+    assert house.store.async_save.await_args.args == (
+        {"sources": {WATER: HALL}, "sensors": {WATER: REMEMBERED[WATER]}},
+    )
+
+
+@pytest.mark.parametrize("run", [ws_faked_restore, ws_faked_forget])
+async def test_restore_and_forget_while_the_feature_is_off(run: Any) -> None:
+    # Arrange
+    house = _House(_cleared())
+    conn = _Connection()
+    msg = {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00", "source": HALL}
+
+    # Act
+    await run(house.hass, conn, msg)
+
+    # Assert
+    assert [c for c, _ in conn.errors] == ["not_loaded"]
+    assert house.schema == _cleared()
+    _with_layout(house)
+    assert _tree(house)["faked_restorable"] == []
+
+
+async def test_feed_saves_the_sensors_only_when_they_change() -> None:
+    # Arrange
+    house = _House(_placed())
+    feed = house.feed({})
+
+    # Act / Assert: also those without a source; then once for a new name
+    await house.check(feed)
+    await house.check(feed)
+    house.store.async_save.assert_awaited_once_with(
+        {"sources": {}, "sensors": REMEMBERED}
+    )
+    house.schema[ROOM]["_name"] = "Hall"
+    await house.check(feed)
+    assert house.store.async_save.await_count == 2
+    assert feed.sensors[ROOM] == {**REMEMBERED[ROOM], "name": "Hall"}
+
+
+async def test_the_zone_a_sensor_was_in_is_remembered() -> None:
+    # Arrange: added, but never bound
+    house = _House(_schema())
+    feed = house.feed({})
+
+    # Act / Assert: no controller has it, so there is nothing to restore
+    await house.check(feed)
+    assert feed.restorable({}) == []
+    # Bound, and later taken out of its zone: a controller still has it
+    house.entry.options = {"schema": _placed()}
+    await house.check(feed)
+    house.entry.options = {"schema": _schema()}
+    await house.check(feed)
+    assert [s["zone"] for s in feed.restorable({})] == [f"{CTL}_00", f"{CTL}_HW"]

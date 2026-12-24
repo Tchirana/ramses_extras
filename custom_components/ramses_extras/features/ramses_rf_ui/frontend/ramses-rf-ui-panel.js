@@ -35,6 +35,7 @@ const {
   freeZoneIndexes,
   zoneHaName,
   fakedPlaces,
+  restorableOf,
   fakedStatus,
   fakedTypes,
   GATEWAY_ACTIONS,
@@ -1214,6 +1215,69 @@ class RamsesRfUiPanel extends HTMLElement {
     this._render();
   }
 
+  /**
+   * The dialog to put back a faked sensor that is no longer in the schema:
+   * the first of a controller, or the one picked, with all it had.
+   */
+  _openRestoreFaked(controller, deviceId = null) {
+    const all = restorableOf(this._tree, controller);
+    const sensor = all.find((s) => s.id === deviceId) ?? all[0];
+    if (!sensor) return;
+    const [ctl, index] = sensor.zone.split("_");
+    const a = {
+      restore: true,
+      controller,
+      device: sensor.id,
+      kind: sensor.kind,
+      type: sensor.type,
+      source: sensor.source ?? "",
+      was: `${index === "HW" ? "the hot water" : `zone ${index}`} of ${ctl}`,
+      busy: false,
+      error: null,
+    };
+    const free = fakedPlaces(this._hass, this._tree, a).filter((p) => !p.sensor);
+    a.zone = free.some((p) => p.id === sensor.zone) ? sensor.zone : "";
+    this._faked = a;
+    this._render();
+  }
+
+  _restoreFaked() {
+    const a = this._faked;
+    if (!a || a.busy || !a.zone) return;
+    // It stays open: to bind it after all, when the controller lost it.
+    this._sendZoneChange(
+      {
+        type: "ramses_extras/ramses_rf_ui/faked/restore",
+        device_id: a.device,
+        zone_id: a.zone,
+        source: a.source || null,
+      },
+      (dialog) =>
+        Object.assign(dialog, {
+          restore: false,
+          bound: true,
+          canRemove: this._canRemove(),
+          note: `Restored. RAMSES RF reloads${
+            dialog.source ? ", and sends the temperature within a minute or two" : ""
+          }.`,
+        }),
+    );
+  }
+
+  /** Do not offer to restore this faked sensor any more. */
+  _forgetRestorable() {
+    const a = this._faked;
+    if (!a || a.busy) return;
+    if (
+      !confirm(
+        `Forget the faked sensor ${a.device}? It can then not be restored. ` +
+          "If the controller still has it, unbind it there.",
+      )
+    )
+      return;
+    this._sendZoneChange(() => this._forgetFaked(a.device));
+  }
+
   /** Whether this ramses_cc can remove a device from the schema. */
   _canRemove() {
     return Boolean(this._hass?.services?.[DOMAIN]?.remove_device);
@@ -1276,7 +1340,8 @@ class RamsesRfUiPanel extends HTMLElement {
   _pickFakedSource(source) {
     const a = this._faked;
     a.source = source;
-    if (!a.device) return;
+    // Saved with the rest, by Add sensor or Restore.
+    if (!a.device || a.restore) return;
     this._sendZoneChange(
       {
         type: "ramses_extras/ramses_rf_ui/faked/source",
@@ -1304,14 +1369,18 @@ class RamsesRfUiPanel extends HTMLElement {
     )
       return;
     this._sendZoneChange(async () => {
-      await this._write({
-        type: "ramses_extras/ramses_rf_ui/faked/source",
-        device_id: a.device,
-        source: null,
-      });
       await this._hass.callService(DOMAIN, "remove_device", {
         device_id: a.device,
       });
+      await this._forgetFaked(a.device);
+    });
+  }
+
+  /** Not to be restored: this faked sensor was removed on purpose. */
+  _forgetFaked(deviceId) {
+    return this._write({
+      type: "ramses_extras/ramses_rf_ui/faked/forget",
+      device_id: deviceId,
     });
   }
 
@@ -1573,6 +1642,11 @@ class RamsesRfUiPanel extends HTMLElement {
     on("[data-faked-add]", "click", () => this._addFaked());
     on("[data-faked-bind]", "click", () => this._bindFaked());
     on("[data-faked-remove]", "click", () => this._removeFaked());
+    on("[data-faked-restore]", "click", () => this._restoreFaked());
+    on("[data-faked-forget]", "click", () => this._forgetRestorable());
+    on("#faked-device", "change", (e) =>
+      this._openRestoreFaked(this._faked.controller, e.target.value),
+    );
   }
 
   _bindAssign(root) {
@@ -1603,6 +1677,12 @@ class RamsesRfUiPanel extends HTMLElement {
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         this._openAddFaked(b.dataset.addFaked);
+      }),
+    );
+    root.querySelectorAll("[data-restore-faked]").forEach((b) =>
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._openRestoreFaked(b.dataset.restoreFaked);
       }),
     );
     root.querySelectorAll("[data-faked]").forEach((b) =>
@@ -1900,6 +1980,7 @@ class RamsesRfUiPanel extends HTMLElement {
       // the schema's own.
       if (action === "accept" && owner)
         await this._saveOwner(deviceId, owner, setRoot);
+      if (action === "remove" && known?.faked) await this._forgetFaked(deviceId);
     } catch (err) {
       this._error = `${def.label} ${deviceId}: ${errorText(err)}`;
     } finally {

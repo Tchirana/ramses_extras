@@ -488,6 +488,28 @@ Click the mark in the panel to pick another Home Assistant sensor, bind again or
 **Remove** the sensor. Removing it does not unbind it on the controller: do that
 there.
 
+#### Restore a faked sensor
+
+When the system schema is cleared, your faked sensors are gone from it, but the
+controller still has them and waits for their temperature. Ramses Extras remembers
+every faked sensor that was in a zone: its id, device type, name and zone, and
+**the Home Assistant sensor it takes its temperature from**.
+
+<a href="ramses-rf-ui/dialog-restore.png"><img src="ramses-rf-ui/dialog-restore.png" width="460" alt="The dialog to restore a faked sensor"/></a>
+
+1. Wait until the controller and its zones are back in the panel.
+2. Click **Restore faked** on the controller. The button is only there when there
+   is something to restore.
+3. The zone and the Home Assistant sensor are filled in as they were; you can
+   change them. Click **Restore**.
+
+The sensor gets the same id as before, so you do not have to bind it again: its
+temperature is sent again within a minute or two. If the controller no longer has
+it, bind it again.
+
+**Forget** takes a sensor off this list. One that you removed with **Remove** is
+not on it. A new faked sensor is remembered within a minute after it is bound.
+
 Adding, binding, sending and removing use the `ramses_cc` actions `bind_device`,
 `put_room_temp`, `put_dhw_temp` and `remove_device`. Do not also send temperatures
 to the same sensor with an automation.
