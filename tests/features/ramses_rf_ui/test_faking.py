@@ -595,6 +595,25 @@ async def test_ws_faked_add_with_a_schema_that_is_refused() -> None:
     assert feed.sources == {}
 
 
+@pytest.mark.parametrize("source", [ROOM_ENTITY, "climate.hall"])
+async def test_ws_faked_add_with_a_source_it_cannot_have(source: str) -> None:
+    # Arrange: the temperature of another faked sensor, and not a sensor
+    house = _House(_schema())
+    _with_layout(house)
+    feed = house.feed({})
+    conn = _Connection()
+    msg = {"id": 1, "device_type": "THM", "source": source}
+
+    # Act
+    await ws_faked_add(house.hass, conn, msg)
+
+    # Assert: no sensor is added
+    assert [c for c, _ in conn.errors] == ["invalid_source"]
+    assert not conn.results
+    assert house.schema == _schema()
+    assert feed.sources == {}
+
+
 async def test_ws_faked_bind() -> None:
     # Arrange: ramses_cc saves something else while it waits
     house = _House(_schema())
@@ -1164,6 +1183,54 @@ async def test_restore_and_forget_while_the_feature_is_off(run: Any) -> None:
     assert house.schema == _cleared()
     _with_layout(house)
     assert _tree(house)["faked_restorable"] == []
+
+
+# What each of the commands needs; they do not look at the rest.
+MESSAGE = {
+    "id": 1,
+    "device_id": ROOM,
+    "device_type": "THM",
+    "zone_id": f"{CTL}_00",
+    "source": "sensor.attic",
+}
+
+
+@pytest.mark.parametrize(
+    "run", [ws_faked_add, ws_faked_bind, ws_faked_source, ws_faked_restore]
+)
+async def test_nothing_changes_while_ramses_cc_is_not_loaded(run: Any) -> None:
+    # Arrange: as while ramses_cc reloads
+    house = _House(_schema())
+    _with_layout(house)
+    feed = house.feed({ROOM: HALL})
+    house.loaded = []
+    conn = _Connection()
+
+    # Act
+    await run(house.hass, conn, MESSAGE)
+
+    # Assert
+    assert conn.errors == [("not_loaded", "RAMSES RF is not loaded")]
+    assert not conn.results
+    assert not house.calls()
+    assert house.schema == _schema()
+    assert feed.sources == {ROOM: HALL}
+
+
+@pytest.mark.parametrize("run", [ws_faked_source, ws_faked_restore])
+async def test_nothing_changes_while_the_sending_is_off(run: Any) -> None:
+    # Arrange: the layout is there, the feed is not
+    house = _House(_schema())
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    await run(house.hass, conn, MESSAGE)
+
+    # Assert
+    assert conn.errors == [("not_loaded", "The RAMSES RF UI is off")]
+    assert not conn.results
+    assert house.schema == _schema()
 
 
 async def test_feed_saves_the_sensors_only_when_they_change() -> None:
