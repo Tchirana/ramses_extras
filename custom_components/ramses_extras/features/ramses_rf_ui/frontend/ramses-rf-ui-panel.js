@@ -36,6 +36,7 @@ const {
   zoneHaName,
   fakedPlaces,
   fakedStatus,
+  fakedTypes,
   GATEWAY_ACTIONS,
   Drawer,
   PacketLights,
@@ -1171,6 +1172,17 @@ class RamsesRfUiPanel extends HTMLElement {
     const a = { controller, name: "", source: "", busy: false, error: null };
     a.zone = this._onlyPlace(a);
     this._faked = a;
+    this._pickFakedPlace(a.zone);
+  }
+
+  /** A zone or the hot water picked: keep the device type if it fits. */
+  _pickFakedPlace(zone) {
+    const a = this._faked;
+    a.zone = zone;
+    if (!a.device) {
+      const types = fakedTypes(this._hass, this._tree, a).map((t) => t.type);
+      if (!types.includes(a.type)) a.type = types[0] ?? "";
+    }
     this._render();
   }
 
@@ -1211,10 +1223,10 @@ class RamsesRfUiPanel extends HTMLElement {
     const place = fakedPlaces(this._hass, this._tree, a).find(
       (p) => p.id === a.zone,
     );
-    if (!place) return;
+    if (!place || !a.type) return;
     const msg = {
       type: "ramses_extras/ramses_rf_ui/faked/add",
-      kind: place.kind,
+      device_type: a.type,
       name: a.name.trim(),
     };
     if (a.source) msg.source = a.source;
@@ -1552,10 +1564,8 @@ class RamsesRfUiPanel extends HTMLElement {
   _bindFakedDialog(root) {
     const on = (selector, type, run) =>
       root.querySelector(selector)?.addEventListener(type, run);
-    on("#faked-zone", "change", (e) => {
-      this._faked.zone = e.target.value;
-      this._render();
-    });
+    on("#faked-zone", "change", (e) => this._pickFakedPlace(e.target.value));
+    on("#faked-type", "change", (e) => (this._faked.type = e.target.value));
     on("#faked-source", "change", (e) => this._pickFakedSource(e.target.value));
     on("#faked-name", "input", (e) => (this._faked.name = e.target.value));
     on("[data-faked-add]", "click", () => this._addFaked());

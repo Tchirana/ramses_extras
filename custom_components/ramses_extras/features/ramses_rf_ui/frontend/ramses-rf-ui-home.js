@@ -1630,6 +1630,27 @@ const placeSelect = (places, a) =>
     )
     .join("")}</select>`;
 
+/** The device types a faked sensor can be, for the zone or hot water picked. */
+export const fakedTypes = (hass, tree, a) => {
+  const kind = fakedPlaces(hass, tree, a).find((p) => p.id === a.zone)?.kind;
+  return (tree?.faked_types ?? []).filter((t) => t.kind === kind);
+};
+
+/** The list to pick the device type of a new faked sensor from. */
+const fakedTypeSelect = (types, a) =>
+  `<select id="faked-type" ${a.busy || !types.length ? "disabled" : ""}>${
+    types.length
+      ? ""
+      : '<option value="">Pick a zone or the hot water first</option>'
+  }${types
+    .map(
+      (t) =>
+        `<option value="${esc(t.type)}" ${t.type === a.type ? "selected" : ""}>${esc(
+          `${t.name} · ${t.type}, ${t.prefix}:`,
+        )}</option>`,
+    )
+    .join("")}</select>`;
+
 /** What the faked sensor of the open dialog sends now. */
 export const fakedStatus = (hass, tree, a) => {
   const feed = findDeviceNode(tree, a?.device)?.feed;
@@ -1642,7 +1663,7 @@ export const fakedStatus = (hass, tree, a) => {
  *
  * @param {object} hass The Home Assistant object.
  * @param {object} tree The systems tree.
- * @param {object} a {controller, zone, name, source, busy, note, error} to
+ * @param {object} a {controller, zone, type, name, source, busy, note, error} to
  *   add one; with {device, kind, sourceNow, canRemove} for one that is there
  */
 export const fakedDialog = (hass, tree, a) => {
@@ -1665,6 +1686,9 @@ export const fakedDialog = (hass, tree, a) => {
           ${placeSelect(places, a)}
         </label>
         ${full}
+        <label>Device type
+          ${fakedTypeSelect(fakedTypes(hass, tree, a), a)}
+        </label>
         <label>Temperature from
           ${sourceSelect(hass, tree, a)}
         </label>
