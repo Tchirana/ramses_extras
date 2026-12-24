@@ -553,6 +553,57 @@ describe('a faked sensor that is no longer in the schema', () => {
     expect(options('#faked-source').map((o) => o.value)).not.toContain('sensor.own');
   });
 
+  const wasFaked = (sensor, role, extra = {}) =>
+    device(sensor.id, sensor.type, role, { was_faked: sensor.zone, ...extra });
+
+  test.each([
+    ['its zone', bath, { extra: [wasFaked(bath, 'sensor')] }],
+    ['the hot water', water, { water: [wasFaked(water, 'sensor')] }],
+    ['Other devices', bath, { others: [wasFaked(bath, 'other')] }],
+    ['its zone, not in the schema', bath, { extra: [wasFaked(bath, 'sensor', { learned: true })] }],
+  ])('is restored from its own row, in %s', async (_where, sensor, inTree) => {
+    // The other one is first in the list: the row picks the right one.
+    tree = {
+      ...makeTree(inTree),
+      faked_restorable: sensor === bath ? [water, bath] : [bath, water],
+    };
+    await openPanel();
+    const buttons = root.querySelectorAll('.devs [data-restore-faked]');
+    expect([...buttons].map((b) => b.textContent)).toEqual(['Restore faked']);
+    // It goes back as a faked one, not in a zone as a real one.
+    expect(root.querySelector(`[data-assign="${sensor.id}"]`)).toBeNull();
+
+    await click('.devs [data-restore-faked]');
+    expect(value('#faked-device')).toBe(sensor.id);
+    expect(value('#faked-zone')).toBe(sensor.zone);
+    expect(value('#faked-source')).toBe(sensor.source ?? '');
+    await click('[data-faked-restore]');
+    expect(sent.map((msg) => [msg.device_id, msg.zone_id])).toEqual([[sensor.id, sensor.zone]]);
+  });
+
+  test('has its row in a zone of another controller than it was in', async () => {
+    const annex = { ...bath, zone: '01:200000_00' };
+    tree = {
+      ...makeTree({ extra: [wasFaked(annex, 'sensor')] }),
+      faked_restorable: [water, annex],
+    };
+    await openPanel();
+    await click('.devs [data-restore-faked]');
+    expect(dialog().querySelector('h2').textContent).toContain('01:200000');
+    expect(value('#faked-device')).toBe(ROOM);
+  });
+
+  test('is orange where it cannot be edited, without a button', () => {
+    const card = document.createElement('div');
+    card.innerHTML = renderHome(hass, makeTree({ extra: [wasFaked(bath, 'sensor')] }), null);
+    const marks = card.querySelectorAll('.chip.faked');
+    expect([...marks].map((m) => [m.tagName, m.classList.contains('idle')])).toEqual([
+      ['SPAN', true],
+    ]);
+    expect(marks[0].title).toContain('nothing is sent');
+    expect(card.querySelector('[data-restore-faked]')).toBeNull();
+  });
+
   test('says why it was not restored, and can be tried again', async () => {
     answers['faked/restore'] = () => {
       throw { code: 'invalid_schema', message: 'The new schema is not valid' };
@@ -605,6 +656,56 @@ describe('Device management', () => {
     expect(actions({ status: 'accepted', recorded: false })).toEqual(['remove']);
     expect(actions({ status: 'accepted', recorded: true })).toEqual(['disable', 'remove']);
     expect(actions({ status: 'new', recorded: true })).toEqual(['accept', 'discard']);
+  });
+
+  test.each([
+    [
+      'sends',
+      { faked: true, feed: feed('room', { zone: `${CTL}_02`, source: 'sensor.hall' }) },
+      false,
+    ],
+    ['has nothing to send', { faked: true, feed: feed('room', { zone: `${CTL}_02` }) }, true],
+    [
+      'cannot send',
+      {
+        faked: true,
+        feed: feed('room', { zone: `${CTL}_02`, source: 'sensor.hall', problem: 'It failed.' }),
+      },
+      true,
+    ],
+    ['was one', { was_faked: `${CTL}_02` }, true],
+  ])('has the same mark as Home for a faked sensor that %s', async (_what, extra, idle) => {
+    tree = makeTree({ extra: [device(ROOM, 'THM', 'sensor', extra)] });
+    const card = document.createElement('div');
+    card.innerHTML = renderHome(hass, tree, null);
+    const onHome = card.querySelector('.chip.faked');
+    expect(onHome.classList.contains('idle')).toBe(idle);
+
+    await openPanel();
+    const body = document.createElement('tbody');
+    body.innerHTML = panel._renderRow({
+      device_id: ROOM,
+      status: 'accepted',
+      enabled: true,
+      in_schema: true,
+      faked: Boolean(extra.faked),
+    });
+    expect(body.querySelector('.chip.faked').outerHTML).toBe(onHome.outerHTML);
+  });
+
+  test('has the mark of a faked device that sends no temperature, and no other', () => {
+    const Panel = customElements.get('ramses-rf-ui-panel');
+    const row = (faked) => {
+      const body = document.createElement('tbody');
+      const other = new Panel();
+      other._hass = hass;
+      other._data = { accepted: {}, owners: [], devices: [] };
+      body.innerHTML = other._renderRow({ device_id: '37:000001', status: 'accepted', faked });
+      return body.querySelector('.chip.faked');
+    };
+    expect(row(true).classList.contains('idle')).toBe(false);
+    expect(row(true).title).toBe('Faked: a virtual device, RAMSES RF sends for it');
+    expect(row(false)).toBeNull();
   });
 
   test('forgets a faked sensor that is removed there', async () => {

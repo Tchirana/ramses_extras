@@ -1088,6 +1088,29 @@ async def test_a_faked_sensor_is_restored_after_the_schema_was_cleared() -> None
     assert [s["id"] for s in _tree(house)["faked_restorable"]] == [WATER]
 
 
+async def test_the_tree_marks_what_was_a_faked_sensor() -> None:
+    # Arrange: the schema was cleared, and has them back as real ones
+    house = _House(_placed())
+    _with_layout(house)
+    await house.check(house.feed({ROOM: HALL}))
+    schema = _cleared(ROOM, _class="THM")
+    house.entry.options = {
+        "schema": {**schema, WATER: {"_class": "DHW"}, "orphans_heat": [WATER]}
+    }
+
+    def marks() -> dict[str, str | None]:
+        """Return the zone each device was in as a faked sensor."""
+        tree = _tree(house)
+        rows = [*tree["systems"][0]["zones"][0]["devices"], *tree["other_devices"]]
+        return {d["id"]: d["was_faked"] for d in rows if d["id"] in (ROOM, WATER)}
+
+    # Act / Assert: in a zone and in none, until it is faked again
+    assert marks() == {ROOM: f"{CTL}_00", WATER: f"{CTL}_HW"}
+    msg = {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00", "source": HALL}
+    await ws_faked_restore(house.hass, _Connection(), msg)
+    assert marks() == {ROOM: None, WATER: f"{CTL}_HW"}
+
+
 async def test_ws_faked_restore_in_another_zone_with_another_source() -> None:
     # Arrange
     house = _House(_placed())

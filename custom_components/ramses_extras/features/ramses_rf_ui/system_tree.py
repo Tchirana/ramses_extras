@@ -240,6 +240,7 @@ def build_system_tree(
     runtime_zones: Iterable[Any] = (),
     with_port: bool = False,
     feeds: Mapping[str, Mapping[str, Any]] | None = None,
+    were_faked: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return the heating systems and the other devices as a tree.
 
@@ -270,6 +271,9 @@ def build_system_tree(
     :param feeds: What each faked sensor sends, by device id (see
         ``faking.py``).
     :type feeds: Mapping[str, Mapping[str, Any]] | None
+    :param were_faked: The zone id of each faked sensor that is no longer
+        one in the schema, by device id.
+    :type were_faked: Mapping[str, str] | None
     :returns: ``systems``, ``gateways`` and ``other_devices``, each a
         list of nodes.
     :rtype: dict[str, Any]
@@ -299,6 +303,7 @@ def build_system_tree(
             "schema_name": _zone_name(schema.get(dev_id)),
             "faked": is_faked(schema.get(dev_id)),
             "feed": (feeds or {}).get(dev_id),
+            "was_faked": (were_faked or {}).get(dev_id),
         }
 
     runtime = _runtime_zones(runtime_zones) if include_runtime else {}

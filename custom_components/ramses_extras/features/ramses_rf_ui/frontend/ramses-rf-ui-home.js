@@ -619,12 +619,17 @@ const feedLines = (hass, feed) => {
 /** Whether a faked sensor sends the temperature it should. */
 const feedOk = (feed) => Boolean(feed.source && feed.zone && !feed.problem);
 
+/** A faked mark: the word, or just an F where there is no room. */
+const FAKED_WORD = '<span class="word">faked</span><span class="letter">F</span>';
+
 /**
  * The mark of a faked device: a virtual one, that RAMSES RF sends for.
  * For a faked sensor it is orange while it sends nothing, and a button
  * that opens it where devices can be edited.
  */
-const fakedMark = (hass, dev, edit) => {
+export const fakedMark = (hass, dev, edit) => {
+  if (dev.was_faked && !edit)
+    return `<span class="chip faked idle" title="Was a faked sensor, but is no longer one in the system schema: nothing is sent.\nRestore it on the Home tab of the RAMSES RF panel." aria-label="Was faked">${FAKED_WORD}</span>`;
   if (!dev.faked) return "";
   const { feed } = dev;
   const hint = [
@@ -636,8 +641,14 @@ const fakedMark = (hass, dev, edit) => {
   const tag = feed && edit ? "button" : "span";
   return `<${tag} class="chip faked ${feed && !feedOk(feed) ? "idle" : ""}" ${
     tag === "button" ? `data-faked="${esc(dev.id)}"` : ""
-  } title="${esc(hint)}" aria-label="Faked"><span class="word">faked</span><span class="letter">F</span></${tag}>`;
+  } title="${esc(hint)}" aria-label="Faked">${FAKED_WORD}</${tag}>`;
 };
+
+/** The button to put back a device that was a faked sensor. */
+const restoreButton = (dev) =>
+  `<button class="assign-btn" data-restore-faked="${esc(dev.was_faked.split("_")[0])}"
+      data-restore-device="${esc(dev.id)}"
+      title="You added it as a faked sensor, but it is no longer one in the system schema: nothing is sent">Restore faked</button>`;
 
 /**
  * @param {string|null} editMode "zoned" or "unassigned" for a device that
@@ -653,6 +664,7 @@ const deviceRow = (hass, dev, editMode = null, below = null) => {
   if (r.temperature !== null) bits.push(fmtTemp(r.temperature));
   if (r.heatDemand !== null) bits.push(`${r.heatDemand.toFixed(0)}%`);
   const hint = dev.suggested_zone;
+  const restore = dev.was_faked && editMode ? restoreButton(dev) : "";
   // A device in a zone is edited from the zone's "Edit device" button.
   const assign =
     edit === "zoned"
@@ -666,9 +678,10 @@ const deviceRow = (hass, dev, editMode = null, below = null) => {
               : ""
           }${
             // A faked sensor goes in the zone the controller binds it to.
-            dev.feed
+            restore ||
+            (dev.feed
               ? `<button class="assign-btn" data-faked="${esc(dev.id)}">Bind</button>`
-              : `<button class="assign-btn" data-assign="${esc(dev.id)}">Add to zone</button>`
+              : `<button class="assign-btn" data-assign="${esc(dev.id)}">Add to zone</button>`)
           }`
         : "";
   return `<li ${deviceTarget(hass, states)} class="${states.length ? "click" : ""}" ${
@@ -693,6 +706,7 @@ const deviceRow = (hass, dev, editMode = null, below = null) => {
         ${batteryIcon(r)}
         ${assign}
       </span>
+      ${restore && edit !== "unassigned" ? `<span class="own-line">${restore}</span>` : ""}
       ${below ? swapButton(dev, below) : ""}
     </li>`;
 };
@@ -2136,6 +2150,11 @@ export const HOME_STYLE = `
   /* A device row stays on one line: the name is cut short with "…" so
      the id, reading and battery always fit in the box. */
   .devs li:has(> .dev-tail) { flex-wrap: nowrap; }
+  /* In the box of a zone the Restore button is below the device. */
+  .devs li:has(> .own-line) { flex-wrap: wrap; }
+  .devs li:has(> .own-line) > .dev-names { flex: 1 1 0; }
+  .devs li:has(> .own-line) > .spacer { display: none; }
+  .own-line { flex: 1 0 100%; text-align: right; }
   .devs li:last-child { border-bottom: none; }
   .devs li.click:hover { background: var(--secondary-background-color); }
   /* The swap arrows sit on the thin line between two rows; the area to
@@ -2310,6 +2329,7 @@ export const HOME_STYLE = `
     .devs li:has(.assign-btn) > .dev-tail {
       flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end;
     }
+    .devs li:has(> .own-line) > .dev-tail { flex: none; }
   }
   /* Edit device, Rename and Delete as icons only when the box is too
      narrow for their names (title and aria-label keep them). */
