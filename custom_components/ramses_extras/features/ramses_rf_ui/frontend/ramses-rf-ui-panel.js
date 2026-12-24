@@ -9,7 +9,7 @@
  *          (systems/tree, discovery/devices, health/weak_signal,
  *          zones/assign, zones/remove, zones/delete,
  *          zones/device_order, zones/order, faked/add, faked/bind,
- *          faked/check, faked/source)
+ *          faked/source)
  * Actions: the existing ramses_cc services (accept_discovered_device, ...)
  * Settings: the ramses_cc options flow.
  */
@@ -1103,7 +1103,6 @@ class RamsesRfUiPanel extends HTMLElement {
       a.busy = busy;
       a.error = null;
       a.note = null;
-      a.warn = null;
       this._render();
     }
     const mine = () => a !== null && this._openDialog() === a;
@@ -1254,73 +1253,23 @@ class RamsesRfUiPanel extends HTMLElement {
         device_id: a.device,
         zone_id: a.zone,
       },
-      (dialog, result) => this._showFakedAnswer(dialog, result, picked),
+      (dialog, { zone_id }) => {
+        dialog.bound = true;
+        dialog.zone = zone_id;
+        const place = fakedPlaces(this._hass, this._tree, dialog).find(
+          (p) => p.id === zone_id,
+        );
+        dialog.note =
+          `Controller ${zone_id.split("_")[0]} answered, for ` +
+          `${place?.label ?? `zone ${zone_id.split("_")[1]}`}` +
+          (zone_id === picked
+            ? ". "
+            : ". That is not what you picked: the sensor was put there. ") +
+          "Check that the controller shows it as bound; if not, bind again. " +
+          "RAMSES RF reloads, and sends the temperature within a minute or two.";
+      },
       "bind",
     );
-  }
-
-  /** Ask the controller whether it has the faked sensor. */
-  _checkFaked() {
-    const a = this._faked;
-    if (!a || a.busy || !a.zone) return;
-    this._sendZoneChange(
-      {
-        type: "ramses_extras/ramses_rf_ui/faked/check",
-        device_id: a.device,
-        zone_id: a.zone,
-      },
-      (dialog, result) => this._showFakedAnswer(dialog, result, null),
-      "check",
-    );
-  }
-
-  /**
-   * Show what the controller said of a faked sensor.
-   * @param {object} dialog The dialog state.
-   * @param {object} result {zone_id, listed}: what it has there, another
-   *   device, "" for none, or null when it did not say.
-   * @param {string|null} picked The place picked to bind it; null for a
-   *   check only.
-   */
-  _showFakedAnswer(dialog, { zone_id, listed }, picked) {
-    const [id, index] = zone_id.split("_");
-    const place =
-      fakedPlaces(this._hass, this._tree, dialog).find((p) => p.id === zone_id)
-        ?.label ?? `zone ${index}`;
-    const old = findDeviceNode(this._tree, dialog.device)?.feed?.zone;
-    const placed =
-      (picked && picked !== zone_id
-        ? " That is not what you picked: the sensor was put there."
-        : "") +
-      (old === zone_id
-        ? ""
-        : " RAMSES RF reloads, and sends the temperature within a minute or two.");
-    const has = listed
-      ? `has another sensor there, ${listed}`
-      : "has no sensor there";
-    // Where the controller answered: also what Check asks about next.
-    dialog.zone = zone_id;
-    if (listed === dialog.device) {
-      dialog.bound = true;
-      dialog.note = `Bound: controller ${id} has this sensor for ${place}.${placed}`;
-    } else if (listed === null && picked) {
-      dialog.bound = true;
-      dialog.warn =
-        `Controller ${id} answered for ${place}, but did not say whether it ` +
-        "has the sensor now. Look on the controller, or press Check in a " +
-        `minute.${placed}`;
-    } else if (listed === null) {
-      dialog.error = `Controller ${id} did not answer. Try again in a moment.`;
-    } else if (picked) {
-      dialog.error =
-        `Not bound yet: controller ${id} answered for ${place}, but ${has}. ` +
-        "If it asks you to confirm, do that, then press Check. Else start " +
-        "binding on the controller again, then press Bind.";
-    } else {
-      dialog.error =
-        `Not bound: controller ${id} answered for ${place}, and ${has}. Start ` +
-        "binding on the controller, then press Bind.";
-    }
   }
 
   /** Another Home Assistant sensor picked: saved at once, once added. */
@@ -1623,7 +1572,6 @@ class RamsesRfUiPanel extends HTMLElement {
     on("#faked-name", "input", (e) => (this._faked.name = e.target.value));
     on("[data-faked-add]", "click", () => this._addFaked());
     on("[data-faked-bind]", "click", () => this._bindFaked());
-    on("[data-faked-check]", "click", () => this._checkFaked());
     on("[data-faked-remove]", "click", () => this._removeFaked());
   }
 

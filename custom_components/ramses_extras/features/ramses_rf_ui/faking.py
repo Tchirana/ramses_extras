@@ -6,9 +6,8 @@ water sensor) did.  ramses_cc does all of that.  This only
 
 - writes a new one in the system schema (``_class`` and ``_faked``), as
   ramses_cc has an action to create a faked remote, but not a sensor;
-- binds it with the ramses_cc action ``bind_device``, asks the controller
-  whether it has the sensor now, and then puts it in the zone the
-  controller answered for, or under its hot water;
+- binds it with the ramses_cc action ``bind_device``, and then puts it in
+  the zone the controller answered for, or under its hot water;
 - repeats the temperature of a Home Assistant sensor with the ramses_cc
   actions ``put_room_temp`` and ``put_dhw_temp``.
 
@@ -19,8 +18,6 @@ in Home Assistant's storage
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import copy
 import logging
 import math
@@ -38,7 +35,6 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 from ramses_rf.const import SZ_SENSOR
-from ramses_tx.address import hex_id_to_dev_id
 
 from .accept_gate import SZ_OWNER, root_owner
 from .cc import CC_DOMAIN, CcCoordinator, loaded_coordinator
@@ -67,23 +63,8 @@ SZ_FAKED: Final = "_faked"
 
 ACTION_BIND: Final = "bind_device"
 CODE_BIND: Final = "1FC9"
-# Which devices a controller has: asked for the sensor of a zone (its index
-# and 04) or of the hot water.
-CODE_DEVICES: Final = "000C"
-ROLE_ZONE_SENSOR: Final = "04"
-ASK_DHW_SENSOR: Final = "000D"
-NO_DEVICE: Final = "FFFFFF"
 # What follows the controller in the id of its hot water.
 DHW_INDEX: Final = "HW"
-
-# How many seconds a controller has to answer that question, how long until
-# it is asked again, and how long it can take to have a sensor just bound.
-ANSWER_WAIT: Final = 3.0
-ASK_AGAIN: Final = 5.0
-CHECK_BIND: Final = 30.0
-# The same for a sensor that was bound before: time to repeat a question
-# that got lost.
-CHECK_NOW: Final = 8.0
 
 KIND_ROOM: Final = "room"
 KIND_DHW: Final = "dhw"
@@ -320,8 +301,8 @@ async def async_bind(
     answer and raises when there is none, but does not tell whose it was,
     so that is read from the packet.
 
-    Whether the controller accepts the confirmation it gets last is not
-    known here: ask it with :func:`async_check_bound`.
+    That the controller accepts the confirmation it gets last cannot be
+    known here: only the controller shows that.
 
     :param hass: Home Assistant instance.
     :type hass: HomeAssistant
@@ -369,93 +350,6 @@ async def async_bind(
         raise BindError("It is not known which controller answered. Bind it again.")
     # ramses_rf goes on with the first one too.
     return answers[0]
-
-
-async def async_ask_sensor(hass: HomeAssistant, zone_id: str) -> str | None:
-    """Ask a controller which sensor it has in a zone, or for the hot water.
-
-    The question ramses_rf itself asks for the zones without a sensor.  It
-    changes nothing.
-
-    :param hass: Home Assistant instance.
-    :type hass: HomeAssistant
-    :param zone_id: ``<controller>_<zone index>``, or ``<controller>_HW``
-        for its hot water.
-    :type zone_id: str
-    :returns: The id of the sensor, empty when the controller has none;
-        None when it did not answer.
-    :rtype: str | None
-    """
-    # Looked up each time: ramses_cc makes a new one when it reloads.
-    coordinator = loaded_coordinator(hass)
-    if coordinator is None or (client := coordinator.client) is None:
-        return None
-    ctl_id, _, index = zone_id.rpartition("_")
-    question = ASK_DHW_SENSOR if index == DHW_INDEX else index + ROLE_ZONE_SENSOR
-    answer: asyncio.Future[str] = hass.loop.create_future()
-
-    @callback
-    def on_packet(packet: Any) -> None:
-        # The question, a flag, and the id of the device.
-        payload = packet.raw_payload
-        if (
-            packet.code == CODE_DEVICES
-            and packet.verb.strip() == "RP"
-            and packet.addr1 == ctl_id
-            and payload.startswith(question)
-            and len(payload) == 12
-            and not answer.done()
-        ):
-            answer.set_result(payload[6:])
-
-    stop = client.add_msg_handler(on_packet)
-    try:
-        command = client.create_cmd(
-            verb="RQ", device_id=ctl_id, code=CODE_DEVICES, payload=question
-        )
-        # gather: ramses_rf raises CancelledError when it stops meanwhile,
-        # which is not that this was cancelled.
-        await asyncio.gather(
-            client.async_send_raw_command(command), return_exceptions=True
-        )
-        with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(ANSWER_WAIT):
-                listed = await answer
-                return "" if listed == NO_DEVICE else str(hex_id_to_dev_id(listed))
-    finally:
-        stop()
-    return None
-
-
-async def async_check_bound(
-    hass: HomeAssistant, zone_id: str, dev_id: str, seconds: float
-) -> str | None:
-    """Ask a controller for its sensor, until it is the one expected.
-
-    A controller can need a moment, or the user to confirm there, before
-    it has a sensor that was just bound.
-
-    :param hass: Home Assistant instance.
-    :type hass: HomeAssistant
-    :param zone_id: ``<controller>_<zone index>``, or ``<controller>_HW``
-        for its hot water.
-    :type zone_id: str
-    :param dev_id: The sensor expected there.
-    :type dev_id: str
-    :param seconds: How long to go on asking.
-    :type seconds: float
-    :returns: The last answer, see :func:`async_ask_sensor`; None when
-        there was none at all.
-    :rtype: str | None
-    """
-    end = hass.loop.time() + seconds
-    listed = None
-    while True:
-        answer = await async_ask_sensor(hass, zone_id)
-        listed = listed if answer is None else answer
-        if listed == dev_id or hass.loop.time() + ASK_AGAIN > end:
-            return listed
-        await asyncio.sleep(ASK_AGAIN)
 
 
 class SourceError(ValueError):

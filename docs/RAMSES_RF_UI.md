@@ -461,23 +461,13 @@ evofw3 type can, a Honeywell HGI80 cannot.
 2. The controller does not know the sensor yet. On the controller, start binding
    the sensor **of the same zone** (in its installer menu), then click **Bind**.
 3. The request is not sent to one controller: every controller in range hears it,
-   and the one that is binding answers, for the zone it is binding. Without an
-   answer nothing changes: start binding on the controller again and click **Bind**
-   again.
-4. An answer does not say that the controller finished. So the panel then asks it
-   which sensor it has in that zone, for up to half a minute. If the controller
-   asks you to confirm, do that now. What it says:
-
-   | The controller                  | The panel                                                                                                                      |
-   | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-   | has the sensor                  | Shows **Bound**, and puts the sensor in that zone. It tells you when that is not the one you picked. `ramses_cc` reloads.      |
-   | has no sensor there, or another | Shows **Not bound yet**. The sensor stays out of the zone. Confirm on the controller and click **Check**, or bind again.       |
-   | does not say                    | Puts the sensor in the zone, as the controller did answer the binding. Look on the controller, or click **Check** in a minute. |
-
-**Check** asks the controller again, at any time, without binding: click the
-**faked** mark of a sensor to do this for one that was bound before. If the
-controller has it, but it is not in the zone in Home Assistant, it is put there.
-Nothing changes on the controller.
+   and the one that is binding answers, for the zone it is binding. The panel reads
+   both from the answer, puts the sensor **there**, and tells you when that is not
+   what you picked. `ramses_cc` reloads once more. Without an answer nothing
+   changes: start binding on the controller again and click **Bind** again.
+4. **Check that the controller shows the sensor as bound.** The panel knows that
+   the controller answered, not that it finished: only the controller shows that.
+   If it does not, click the **faked** mark and bind again.
 
 You can close the dialog in between: the sensor waits under _Other devices_, with
 a **Bind** button. It does not have to be accepted in Device management: you added
@@ -494,13 +484,12 @@ The **faked** mark on the device:
 - **orange**: nothing is sent, because it is not bound, has no Home Assistant
   sensor, or that sensor is unavailable. Hover to see which.
 
-Click the mark in the panel to pick another Home Assistant sensor, check or bind
-it again, or **Remove** the sensor. Removing it does not unbind it on the controller: do that
+Click the mark in the panel to pick another Home Assistant sensor, bind again or
+**Remove** the sensor. Removing it does not unbind it on the controller: do that
 there.
 
 Adding, binding, sending and removing use the `ramses_cc` actions `bind_device`,
-`put_room_temp`, `put_dhw_temp` and `remove_device`. **Check** is a question that
-`ramses_rf` itself asks for zones without a sensor. Do not also send temperatures
+`put_room_temp`, `put_dhw_temp` and `remove_device`. Do not also send temperatures
 to the same sensor with an automation.
 
 ### The M mark and the tag icon
@@ -955,9 +944,7 @@ matches it.
 **My faked sensor does not bind.**
 The controller must be waiting for a sensor when you click **Bind**, and the
 gateway must be one that can send as another device (not an HGI80). Start binding
-on the controller first, then click **Bind** right away. If the panel shows **Not
-bound yet**, the controller answered but does not have the sensor: confirm it on
-the controller if it asks, and click **Check**.
+on the controller first, then click **Bind** right away.
 
 **A zone I deleted came back.**
 It is still on the controller, so `ramses_rf` still hears it. With **Show

@@ -1664,7 +1664,7 @@ export const fakedStatus = (hass, tree, a) => {
  * @param {object} hass The Home Assistant object.
  * @param {object} tree The systems tree.
  * @param {object} a {controller, zone, type, name, source, busy, note, error} to
- *   add one; with {device, kind, bound, warn, canRemove} for one that is there
+ *   add one; with {device, kind, sourceNow, canRemove} for one that is there
  */
 export const fakedDialog = (hass, tree, a) => {
   const places = fakedPlaces(hass, tree, a);
@@ -1674,9 +1674,7 @@ export const fakedDialog = (hass, tree, a) => {
     ? ""
     : `<p class="warn-note">There is a sensor everywhere. Take the old one
           out of its zone first (Edit device).</p>`;
-  const notes = `${a.note ? `<p class="ok-note" role="status">${esc(a.note)}</p>` : ""}${
-    a.warn ? `<p class="warn-note" role="status">${esc(a.warn)}</p>` : ""
-  }${dialogError(a)}`;
+  const notes = `${a.note ? `<p class="ok-note" role="status">${esc(a.note)}</p>` : ""}${dialogError(a)}`;
   if (!a.device)
     return `<div class="overlay" data-faked-cancel>
       <div class="dialog" role="dialog" aria-label="Add faked sensor">
@@ -1725,23 +1723,14 @@ export const fakedDialog = (hass, tree, a) => {
         </label>
         ${full}
         <p class="muted">${
-          bound
-            ? "It has been bound before: press <b>Check</b> to ask the controller whether it has the sensor, and bind it again only if not. "
-            : ""
+          bound ? "A controller answered for it before: bind it again only when the controller does not show it. " : ""
         }First start binding on the controller: in its installer menu, let it
           look for ${
             a.kind === "dhw" ? "the hot water sensor" : "the sensor of this zone"
           }. Then press <b>Bind</b>. Every controller in range hears this, the
-          one that is binding answers. RAMSES RF then asks it whether it has
-          the sensor. If so, the sensor is put ${
-            a.kind === "dhw" ? "under its hot water" : "in the zone it answered for"
+          one that is binding answers. The sensor is put ${
+            a.kind === "dhw" ? "under its hot water" : "in the zone it answers for"
           }, and RAMSES RF reloads.</p>
-        ${
-          a.busy === "bind"
-            ? `<p class="muted" role="status">This can take a minute. If the
-                controller asks you to confirm, do that now.</p>`
-            : ""
-        }
         ${notes}
         <div class="dialog-actions">
           ${
@@ -1751,9 +1740,6 @@ export const fakedDialog = (hass, tree, a) => {
           }
           <span class="spacer"></span>
           <button data-faked-cancel ${dis}>Close</button>
-          <button data-faked-check title="Ask the controller which sensor it has there" ${
-            a.busy || !a.zone ? "disabled" : ""
-          }>${a.busy === "check" ? "Checking…" : "Check"}</button>
           <button class="primary" data-faked-bind ${a.busy || !free ? "disabled" : ""}>${
             a.busy === "bind" ? "Binding…" : bound ? "Bind again" : "Bind"
           }</button>
@@ -2216,7 +2202,7 @@ export const HOME_STYLE = `
   .ok-note { margin: 0; font-size: 12px; color: var(--success-color, #43a047); }
   .name-row { display: flex; gap: 8px; }
   .name-row input { flex: 1; min-width: 0; }
-  .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
   .dialog-actions button {
     font: inherit; padding: 6px 16px; border-radius: 18px; cursor: pointer;
     border: 1px solid var(--divider-color); background: none;

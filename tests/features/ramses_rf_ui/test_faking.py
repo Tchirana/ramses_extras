@@ -1,9 +1,7 @@
 """Tests for the faked room and hot water sensors (ramses_rf_ui faking)."""
 
-import asyncio
 import copy
 import inspect
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -34,7 +32,6 @@ START = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 # Past require_admin and async_response, to the coroutines themselves.
 ws_faked_add = inspect.unwrap(websocket_commands.ws_faked_add)
 ws_faked_bind = inspect.unwrap(websocket_commands.ws_faked_bind)
-ws_faked_check = inspect.unwrap(websocket_commands.ws_faked_check)
 ws_faked_source = inspect.unwrap(websocket_commands.ws_faked_source)
 
 
@@ -200,22 +197,6 @@ def _state(value: str, unit: str | None = "°C") -> SimpleNamespace:
     return SimpleNamespace(state=value, attributes={"unit_of_measurement": unit})
 
 
-class _Connection:
-    def __init__(self) -> None:
-        self.user = SimpleNamespace(is_admin=True)
-        self.errors: list[tuple[str, str]] = []
-        self.results: list[Any] = []
-
-    def context(self, _msg: Any) -> str:
-        return "the user"
-
-    def send_error(self, _id: int, code: str, message: str) -> None:
-        self.errors.append((code, message))
-
-    def send_result(self, _id: int, payload: Any = None) -> None:
-        self.results.append(payload)
-
-
 class _House:
     """A Home Assistant with ramses_cc loaded, and a clock to move."""
 
@@ -227,13 +208,6 @@ class _House:
         self.coordinator.entry = self.entry
         self.listeners: list[Any] = []
         self.coordinator.client.add_msg_handler = self._listen
-        # What the controllers answer when asked, the last one again and
-        # again: packets, or what sending the question raises.
-        self.answers: list[list[str] | BaseException] = [[]]
-        self.asked: list[str] = []
-        self.clock = 0.0
-        self.coordinator.client.create_cmd = dict
-        self.coordinator.client.async_send_raw_command = self._send
         self.coordinator.entities = {
             f"{dev}-temperature": SimpleNamespace(
                 entity_id=f"sensor.{dev.replace(':', '_')}_temperature"
@@ -244,10 +218,6 @@ class _House:
         self.coordinator.discovery_manager.metadata = {}
         self.loaded = [SimpleNamespace(runtime_data=self.coordinator)]
         self.hass = MagicMock(data={})
-        self.hass.loop = SimpleNamespace(
-            time=lambda: self.clock,
-            create_future=lambda: asyncio.get_running_loop().create_future(),
-        )
         self.hass.states.get = lambda entity_id: self.states.get(entity_id)
         self.hass.services.async_call = AsyncMock()
         self.hass.config_entries.async_loaded_entries = lambda _: self.loaded
@@ -263,49 +233,24 @@ class _House:
         self.listeners.append(handler)
         return lambda: self.listeners.remove(handler)
 
-    def _receive(self, line: str) -> None:
-        verb, addr1, addr2, _, code, _, payload = line.split()
-        packet = SimpleNamespace(
-            # As ramses_tx has them: two characters.
-            verb=f"{verb:>2}",
-            addr1=addr1,
-            addr2=addr2,
-            code=code,
-            raw_payload=payload,
-        )
-        for handler in list(self.listeners):
-            handler(packet)
-
     def hears(self, *packets: str) -> None:
         """Let ramses_cc receive these packets while it binds."""
 
         async def bind(*_: Any, **__: Any) -> None:
             for line in packets:
-                self._receive(line)
+                verb, addr1, addr2, _, code, _, payload = line.split()
+                packet = SimpleNamespace(
+                    # As ramses_tx has them: two characters.
+                    verb=f"{verb:>2}",
+                    addr1=addr1,
+                    addr2=addr2,
+                    code=code,
+                    raw_payload=payload,
+                )
+                for handler in list(self.listeners):
+                    handler(packet)
 
         self.hass.services.async_call.side_effect = bind
-
-    async def _send(self, command: dict[str, str]) -> None:
-        self.asked.append(" ".join(command.values()))
-        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
-        if isinstance(answer, BaseException):
-            raise answer
-        for line in answer:
-            self._receive(line)
-
-    async def sleep(self, seconds: float) -> None:
-        """Stand in for ``asyncio.sleep``: only the clock of the house moves."""
-        self.clock += seconds
-
-    async def asks(self, run: Callable[..., Any], msg: dict[str, Any]) -> _Connection:
-        """Run a command that asks the controller; without the waiting."""
-        conn = _Connection()
-        with (
-            patch.object(faking.asyncio, "sleep", self.sleep),
-            patch.object(faking, "ANSWER_WAIT", 0.01),
-        ):
-            await run(self.hass, conn, {"id": 1, **msg})
-        return conn
 
     @property
     def schema(self) -> dict[str, Any]:
@@ -338,14 +283,6 @@ class _House:
 
 
 # The answer of the controller that binds its zone 00.
-
-
-def has(payload: str) -> str:
-    """Return the answer of a controller to which sensor it has."""
-    length = len(payload) // 2
-    return f"RP {CTL} 18:000001 --:------ 000C {length:03d} {payload}"
-
-
 ANSWER_00 = f"W {CTL} {ROOM} --:------ 1FC9 006 00230906368E"
 ROOM_ENTITY = "sensor.03_123456_temperature"
 WATER_ENTITY = "sensor.07_123456_temperature"
@@ -531,6 +468,22 @@ async def test_feed_loads_and_saves_its_sources() -> None:
 # ---- The websocket commands ------------------------------------------
 
 
+class _Connection:
+    def __init__(self) -> None:
+        self.user = SimpleNamespace(is_admin=True)
+        self.errors: list[tuple[str, str]] = []
+        self.results: list[Any] = []
+
+    def context(self, _msg: Any) -> str:
+        return "the user"
+
+    def send_error(self, _id: int, code: str, message: str) -> None:
+        self.errors.append((code, message))
+
+    def send_result(self, _id: int, payload: Any = None) -> None:
+        self.results.append(payload)
+
+
 def _with_layout(house: _House) -> None:
     """Give the house the saved layout, as when the feature is running."""
     with patch.object(layout_mod, "Store", return_value=house.store):
@@ -617,6 +570,7 @@ async def test_ws_faked_bind() -> None:
     # Arrange: ramses_cc saves something else while it waits
     house = _House(_schema())
     _with_layout(house)
+    conn = _Connection()
     house.hears(ANSWER_00)
     bind = house.hass.services.async_call.side_effect
 
@@ -629,7 +583,9 @@ async def test_ws_faked_bind() -> None:
     house.hass.services.async_call.side_effect = answer
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
 
     # Assert: ramses_cc binds, then the sensor is in the zone
     house.hass.services.async_call.assert_awaited_once_with(
@@ -655,11 +611,13 @@ async def test_ws_faked_bind_hot_water_again() -> None:
     house = _House(_placed())
     before = house.entry.options
     _with_layout(house)
+    conn = _Connection()
     house.hears(f"W {CTL} {WATER} --:------ 1FC9 006 0010A006368E")
-    house.answers = [[has("000D001DE240")]]
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": WATER, "zone_id": f"{CTL}_HW"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": WATER, "zone_id": f"{CTL}_HW"}
+    )
 
     # Assert: bound, and no write, so no reload
     data = house.hass.services.async_call.await_args.args[2]
@@ -668,10 +626,7 @@ async def test_ws_faked_bind_hot_water_again() -> None:
         "offer": {"1260": "00"},
         "confirm": {"1260": "00"},
     }
-    assert conn.results == [
-        {"schema": before["schema"], "zone_id": f"{CTL}_HW", "listed": WATER}
-    ]
-    assert house.asked == [f"RQ {CTL} 000C 000D"]
+    assert conn.results == [{"schema": before["schema"], "zone_id": f"{CTL}_HW"}]
     assert house.entry.options is before
 
 
@@ -680,10 +635,13 @@ async def test_ws_faked_bind_without_an_answer_changes_nothing() -> None:
     house = _House(_schema())
     before = house.entry.options
     _with_layout(house)
+    conn = _Connection()
     house.hass.services.async_call.side_effect = RuntimeError("Timed out")
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
 
     # Assert
     assert conn.errors == [("bind_failed", "Timed out")]
@@ -723,6 +681,7 @@ async def test_ws_faked_bind_goes_where_the_controller_answered_for() -> None:
     schema[CTL2] = {"zones": {"03": {}}}
     house = _House(schema)
     _with_layout(house)
+    conn = _Connection()
     house.hears(
         f"I {ROOM} --:------ {ROOM} 1FC9 012 0030C90DE240001FC90DE240",
         f"W {CTL} {THERMOSTAT} --:------ 1FC9 006 01230906368E",
@@ -732,7 +691,9 @@ async def test_ws_faked_bind_goes_where_the_controller_answered_for() -> None:
     )
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
 
     # Assert
     assert not conn.errors
@@ -755,10 +716,13 @@ async def test_ws_faked_bind_cannot_go_where_the_controller_answered_for(
     house = _House(_schema())
     before = house.entry.options
     _with_layout(house)
+    conn = _Connection()
     house.hears(answer)
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
 
     # Assert: it says who answered, and for what
     [(error, message)] = conn.errors
@@ -772,9 +736,12 @@ async def test_ws_faked_bind_is_not_bound_when_it_is_not_known_by_whom() -> None
     house = _House(_schema())
     before = house.entry.options
     _with_layout(house)
+    conn = _Connection()
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
 
     # Assert
     assert [c for c, _ in conn.errors] == ["bind_failed"]
@@ -795,207 +762,16 @@ async def test_ws_faked_bind_refused_before_anything_is_sent(
     # Arrange
     house = _House(_schema())
     _with_layout(house)
+    conn = _Connection()
 
     # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": dev_id, "zone_id": zone_id})
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": dev_id, "zone_id": zone_id}
+    )
 
     # Assert
     assert [c for c, _ in conn.errors] == [code]
     house.hass.services.async_call.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("payload", "listed"),
-    [
-        # Recorded from real controllers, see the logs in the ramses_rf tests.
-        ("0304003029F4", "12:010740"),
-        ("01047FFFFFFF", ""),
-        ("000D001CB763", "07:046947"),
-        ("000D7FFFFFFF", ""),
-    ],
-)
-async def test_ask_sensor(payload: str, listed: str) -> None:
-    # Arrange
-    house = _House(_schema())
-    house.answers = [[has(payload)]]
-    index = "HW" if payload[2:4] == "0D" else payload[:2]
-
-    # Act
-    answer = await faking.async_ask_sensor(house.hass, f"{CTL}_{index}")
-
-    # Assert
-    assert answer == listed
-    assert house.asked == [f"RQ {CTL} 000C {payload[:4]}"]
-    assert not house.listeners
-
-
-NONE_00 = "00047FFFFFFF"
-ROOM_00 = "0004000DE240"
-OTHER_00 = "000400880001"
-
-
-@pytest.mark.parametrize(
-    ("answers", "listed", "asked", "placed"),
-    [
-        # It can take the controller a moment.
-        ([[], [NONE_00], [ROOM_00]], ROOM, 3, True),
-        ([[NONE_00]], "", 7, False),
-        ([[NONE_00], [OTHER_00], []], "34:000001", 7, False),
-        # It answered the binding, and then says nothing: as far as known
-        # it is bound.
-        ([[]], None, 7, True),
-        ([RuntimeError("No radio")], None, 7, True),
-        # What ramses_rf raises when it stops: not that this is cancelled.
-        ([asyncio.CancelledError()], None, 7, True),
-    ],
-)
-async def test_ws_faked_bind_asks_whether_the_controller_has_it(
-    answers: list[Any], listed: str | None, asked: int, placed: bool
-) -> None:
-    # Arrange
-    house = _House(_schema())
-    before = house.entry.options
-    _with_layout(house)
-    house.hears(ANSWER_00)
-    house.answers = [
-        a if isinstance(a, BaseException) else [has(p) for p in a] for a in answers
-    ]
-
-    # Act
-    conn = await house.asks(ws_faked_bind, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
-
-    # Assert: in the zone, unless the controller has something else there
-    assert not conn.errors
-    [result] = conn.results
-    assert (result["zone_id"], result["listed"]) == (f"{CTL}_00", listed)
-    assert result["schema"] == house.schema
-    assert house.asked == [f"RQ {CTL} 000C 0004"] * asked
-    assert faking.placed_in(house.schema, ROOM) == (f"{CTL}_00" if placed else None)
-    assert (house.entry.options is before) is not placed
-    assert not house.listeners
-
-
-async def test_ask_sensor_only_takes_the_answer_to_the_question() -> None:
-    # Arrange: the question itself, another controller, another zone, the
-    # valves of this zone, another code, and one cut short
-    house = _House(_schema())
-    house.answers = [
-        [
-            f"RQ 18:000001 {CTL} --:------ 000C 002 0004",
-            f"RP {CTL2} 18:000001 --:------ 000C 006 {ROOM_00}",
-            has("0104000DE240"),
-            has("0008000DE240"),
-            f"RP {CTL} 18:000001 --:------ 0004 006 {ROOM_00}",
-            has("000400"),
-            f"I {CTL} --:------ {CTL} 000C 006 {ROOM_00}",
-        ]
-    ]
-
-    # Act
-    with patch.object(faking, "ANSWER_WAIT", 0.01):
-        answer = await faking.async_ask_sensor(house.hass, f"{CTL}_00")
-
-    # Assert
-    assert answer is None
-
-
-@pytest.mark.parametrize("reload", ["no ramses_cc", "no client"])
-async def test_ask_sensor_while_ramses_cc_reloads(reload: str) -> None:
-    # Arrange
-    house = _House(_schema())
-    if reload == "no client":
-        house.coordinator.client = None
-    else:
-        house.loaded = []
-
-    # Act and assert
-    assert await faking.async_ask_sensor(house.hass, f"{CTL}_00") is None
-
-
-@pytest.mark.parametrize(
-    ("schema", "answer", "listed", "asked", "place"),
-    [
-        # Bound, but not in the zone yet: it goes there.
-        (_schema(), ROOM_00, ROOM, 1, f"{CTL}_00"),
-        (_placed(), ROOM_00, ROOM, 1, f"{CTL}_00"),
-        # Only told: it stays where it is.
-        (_placed(), NONE_00, "", 2, f"{CTL}_00"),
-        (_schema(), OTHER_00, "34:000001", 2, None),
-        (_schema(), None, None, 2, None),
-    ],
-)
-async def test_ws_faked_check(
-    schema: dict[str, Any],
-    answer: str | None,
-    listed: str | None,
-    asked: int,
-    place: str | None,
-) -> None:
-    # Arrange
-    house = _House(copy.deepcopy(schema))
-    before = house.entry.options
-    _with_layout(house)
-    house.answers = [[has(answer)] if answer else []]
-
-    # Act
-    conn = await house.asks(ws_faked_check, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
-
-    # Assert: it is not bound again, and only written when it moves
-    assert not conn.errors
-    [result] = conn.results
-    assert (result["zone_id"], result["listed"]) == (f"{CTL}_00", listed)
-    assert house.asked == [f"RQ {CTL} 000C 0004"] * asked
-    assert faking.placed_in(house.schema, ROOM) == place
-    moves = place != faking.placed_in(schema, ROOM)
-    assert (house.entry.options is before) is not moves
-    house.hass.services.async_call.assert_not_awaited()
-
-
-async def test_ws_faked_check_keeps_what_changed_meanwhile() -> None:
-    # Arrange: something else is saved while the controller is asked
-    house = _House(_schema())
-    _with_layout(house)
-    house.answers = [[has(ROOM_00)]]
-    send = house.coordinator.client.async_send_raw_command
-
-    async def changes(command: dict[str, str]) -> None:
-        schema = copy.deepcopy(house.schema)
-        schema[CTL]["zones"]["02"] = {}
-        house.entry.options = {"schema": schema}
-        await send(command)
-
-    house.coordinator.client.async_send_raw_command = changes
-
-    # Act
-    await house.asks(ws_faked_check, {"device_id": ROOM, "zone_id": f"{CTL}_00"})
-
-    # Assert
-    assert faking.placed_in(house.schema, ROOM) == f"{CTL}_00"
-    assert "02" in house.schema[CTL]["zones"]
-
-
-@pytest.mark.parametrize(
-    ("dev_id", "zone_id", "code"),
-    [
-        (ROOM, f"{CTL}_01", "sensor_taken"),
-        (THERMOSTAT, f"{CTL}_00", "not_faked"),
-        (WATER, f"{CTL2}_HW", "not_found"),
-    ],
-)
-async def test_ws_faked_check_does_not_ask_where_it_cannot_go(
-    dev_id: str, zone_id: str, code: str
-) -> None:
-    # Arrange
-    house = _House(_schema())
-    _with_layout(house)
-
-    # Act
-    conn = await house.asks(ws_faked_check, {"device_id": dev_id, "zone_id": zone_id})
-
-    # Assert
-    assert [c for c, _ in conn.errors] == [code]
-    assert not conn.errors[0][1].startswith(f"{zone_id.partition('_')[0]} answered")
-    assert house.asked == []
 
 
 async def test_ws_faked_source() -> None:
