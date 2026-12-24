@@ -233,9 +233,11 @@ describe('adding a faked sensor', () => {
     await click('.dialog [data-faked-cancel]');
     expect(dialog()).not.toBeNull();
 
-    answer({ schema: {} });
+    answer({ schema: {}, zone_id: `${CTL}_02` });
     await jest.advanceTimersByTimeAsync(10);
-    expect(note()).toMatch(/^Bound/);
+    expect(note()).toMatch(
+      `Controller ${CTL} answered, for Bath (zone 02). Check that the controller shows it`
+    );
     expect(button().textContent.trim()).toBe('Bind again');
   });
 
@@ -286,6 +288,25 @@ describe('a faked sensor', () => {
     expect(root.querySelector('#faked-status').textContent).toBe(
       'No Home Assistant sensor picked: nothing is sent. Not bound yet: nothing is sent'
     );
+  });
+
+  test('says so when the controller answers for another zone', async () => {
+    tree = makeTree({ others: [unbound()] });
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: `${CTL}_02` });
+    await openPanel();
+    await click('.assign-btn[data-faked]');
+    choose('#faked-zone', `${CTL}_01`);
+    await click('[data-faked-bind]');
+
+    expect(note()).toMatch(
+      'answered, for Bath (zone 02). That is not what you picked: the sensor was put there.'
+    );
+    expect(root.querySelector('#faked-zone').value).toBe(`${CTL}_02`);
+
+    // Nor one the panel does not show.
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: '01:200000_07' });
+    await click('[data-faked-bind]');
+    expect(note()).toMatch('Controller 01:200000 answered, for zone 07. That is not');
   });
 
   test('stays unbound when the controller does not answer', async () => {

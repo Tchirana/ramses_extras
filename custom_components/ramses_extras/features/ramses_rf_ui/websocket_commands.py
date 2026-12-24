@@ -70,6 +70,7 @@ from .cc import (
 )
 from .const import SZ_DEVICE_COMMENTS
 from .faking import (
+    DHW_INDEX,
     KINDS,
     add_sensor,
     async_bind,
@@ -1222,9 +1223,11 @@ async def ws_faked_bind(
 ) -> None:
     """Bind a faked sensor, and put it where it was bound.
 
-    The controller must be in binding mode.  Nothing is sent when the
-    sensor cannot go there; the schema only changes once the controller
-    has answered.  ramses_cc then reloads.
+    A controller must be in binding mode.  Nothing is sent when the
+    sensor cannot go in the zone picked; the schema only changes once a
+    controller has answered.  The sensor goes where that controller says
+    (``zone_id`` in the result), which can be another place than the one
+    picked.  ramses_cc then reloads.
 
     :param hass: Home Assistant instance.
     :type hass: HomeAssistant
@@ -1247,25 +1250,33 @@ async def ws_faked_bind(
         return
     kind = str(sensor_kind(schema, dev_id))
     try:
-        await async_bind(hass, kind, dev_id, connection.context(msg))
+        bound_to = await async_bind(
+            hass, coordinator, kind, dev_id, connection.context(msg)
+        )
     # Whatever ramses_cc raises: the panel shows it.
     except Exception as err:  # noqa: BLE001
         text = str(err) or type(err).__name__
         _LOGGER.info("RAMSES RF UI: %s was not bound: %s", dev_id, text)
         connection.send_error(msg["id"], ERR_BIND_FAILED, text)
         return
-    _LOGGER.info("RAMSES RF UI: %s bound, to %s", dev_id, zone_id)
+    _LOGGER.info(
+        "RAMSES RF UI: %s: %s answered, %s was picked", dev_id, bound_to, zone_id
+    )
     # Not the schema from before: it can have changed while binding.
     schema = entry.options.get(CONF_SCHEMA) or {}
     try:
-        new_schema = place_sensor(schema, dev_id, zone_id)
+        new_schema = place_sensor(schema, dev_id, bound_to)
     except ZoneAssignError as err:
-        _send_edit_error(connection, msg, err)
+        ctl_id, _, index = bound_to.rpartition("_")
+        place = "hot water" if index == DHW_INDEX else f"zone {index}"
+        text = f"{ctl_id} answered, for its {place}, but it cannot be put there: {err}"
+        _send_edit_error(connection, msg, ZoneAssignError(err.code, text))
         return
+    result = {"zone_id": bound_to}
     if new_schema == schema:
-        connection.send_result(msg["id"], {"schema": schema})
+        connection.send_result(msg["id"], {"schema": schema, **result})
         return
-    await _save_schema(hass, connection, msg, entry, new_schema)
+    await _save_schema(hass, connection, msg, entry, new_schema, result=result)
 
 
 @websocket_api.require_admin

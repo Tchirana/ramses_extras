@@ -1699,13 +1699,14 @@ export const fakedDialog = (hass, tree, a) => {
         </label>
         ${full}
         <p class="muted">${
-          bound ? "It is bound already; only bind it again after a problem. " : ""
+          bound ? "A controller answered for it before: bind it again only when the controller does not show it. " : ""
         }First start binding on the controller: in its installer menu, let it
           look for ${
             a.kind === "dhw" ? "the hot water sensor" : "the sensor of this zone"
-          }. Then press <b>Bind</b>. When the controller answers, the sensor is
-          put ${a.kind === "dhw" ? "under its hot water" : "in the zone"}, and
-          RAMSES RF reloads.</p>
+          }. Then press <b>Bind</b>. Every controller in range hears this, the
+          one that is binding answers. The sensor is put ${
+            a.kind === "dhw" ? "under its hot water" : "in the zone it answers for"
+          }, and RAMSES RF reloads.</p>
         ${notes}
         <div class="dialog-actions">
           ${

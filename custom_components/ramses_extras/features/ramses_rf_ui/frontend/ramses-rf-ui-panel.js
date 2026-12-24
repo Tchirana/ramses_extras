@@ -1232,17 +1232,27 @@ class RamsesRfUiPanel extends HTMLElement {
   _bindFaked() {
     const a = this._faked;
     if (!a || a.busy || !a.zone) return;
+    const picked = a.zone;
     this._sendZoneChange(
       {
         type: "ramses_extras/ramses_rf_ui/faked/bind",
         device_id: a.device,
         zone_id: a.zone,
       },
-      (dialog) => {
+      (dialog, { zone_id }) => {
         dialog.bound = true;
+        dialog.zone = zone_id;
+        const place = fakedPlaces(this._hass, this._tree, dialog).find(
+          (p) => p.id === zone_id,
+        );
         dialog.note =
-          "Bound: the controller has answered. RAMSES RF reloads, and sends " +
-          "the temperature within a minute or two.";
+          `Controller ${zone_id.split("_")[0]} answered, for ` +
+          `${place?.label ?? `zone ${zone_id.split("_")[1]}`}` +
+          (zone_id === picked
+            ? ". "
+            : ". That is not what you picked: the sensor was put there. ") +
+          "Check that the controller shows it as bound; if not, bind again. " +
+          "RAMSES RF reloads, and sends the temperature within a minute or two.";
       },
       "bind",
     );
