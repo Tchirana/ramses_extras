@@ -27,6 +27,8 @@
   sensor (see ``faking.py``).
 - ``ramses_extras/ramses_rf_ui/faked/bind``: bind it to a controller in
   binding mode, and put it in its zone or under the hot water.
+- ``ramses_extras/ramses_rf_ui/faked/check``: ask the controller whether
+  it has the sensor.
 - ``ramses_extras/ramses_rf_ui/faked/source``: the Home Assistant sensor
   it takes its temperature from.
 
@@ -72,11 +74,14 @@ from .cc import (
 )
 from .const import SZ_DEVICE_COMMENTS
 from .faking import (
+    CHECK_BIND,
+    CHECK_NOW,
     DHW_INDEX,
     KINDS,
     TYPE_PREFIXES,
     add_sensor,
     async_bind,
+    async_check_bound,
     get_feed,
     new_device_id,
     place_sensor,
@@ -134,6 +139,7 @@ WS_ZONE_ADD: Final = "ramses_extras/ramses_rf_ui/zones/add"
 WS_GATEWAY_PACKETS: Final = "ramses_extras/ramses_rf_ui/gateways/packets"
 WS_FAKED_ADD: Final = "ramses_extras/ramses_rf_ui/faked/add"
 WS_FAKED_BIND: Final = "ramses_extras/ramses_rf_ui/faked/bind"
+WS_FAKED_CHECK: Final = "ramses_extras/ramses_rf_ui/faked/check"
 WS_FAKED_SOURCE: Final = "ramses_extras/ramses_rf_ui/faked/source"
 
 # How often to look whether a gateway received packets, while a page asks.
@@ -1249,10 +1255,11 @@ async def ws_faked_bind(
     """Bind a faked sensor, and put it where it was bound.
 
     A controller must be in binding mode.  Nothing is sent when the
-    sensor cannot go in the zone picked; the schema only changes once a
-    controller has answered.  The sensor goes where that controller says
-    (``zone_id`` in the result), which can be another place than the one
-    picked.  ramses_cc then reloads.
+    sensor cannot go in the zone picked.  The place is where the
+    controller that answers says (``zone_id`` in the result), which can be
+    another one than picked.  That controller is then asked whether it has
+    the sensor (``listed``): if not, the schema is not changed.  Else the
+    sensor goes there, and ramses_cc reloads.
 
     :param hass: Home Assistant instance.
     :type hass: HomeAssistant
@@ -1287,21 +1294,95 @@ async def ws_faked_bind(
     _LOGGER.info(
         "RAMSES RF UI: %s: %s answered, %s was picked", dev_id, bound_to, zone_id
     )
-    # Not the schema from before: it can have changed while binding.
-    schema = entry.options.get(CONF_SCHEMA) or {}
+    await _check_and_place(
+        hass, connection, msg, entry, bound_to, seconds=CHECK_BIND, answered=True
+    )
+
+
+async def _check_and_place(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+    entry: ConfigEntry,
+    zone_id: str,
+    *,
+    seconds: float,
+    answered: bool,
+) -> None:
+    """Ask the controller whether it has a faked sensor, and place it.
+
+    It is put in the zone when the controller has it there.  Also when
+    the controller does not say, but has just ``answered`` the binding.
+    The result has what it has there as ``listed``: another device,
+    empty for none, None when it did not say.
+    """
+    dev_id = msg["device_id"]
+
+    def placed() -> tuple[dict[str, Any], dict[str, Any]]:
+        schema = entry.options.get(CONF_SCHEMA) or {}
+        return schema, place_sensor(schema, dev_id, zone_id)
+
     try:
-        new_schema = place_sensor(schema, dev_id, bound_to)
+        # Not asked when it cannot go there.
+        placed()
+        listed = await async_check_bound(hass, zone_id, dev_id, seconds)
+        # Not the schema from before: it can have changed meanwhile.
+        schema, new_schema = placed()
     except ZoneAssignError as err:
-        ctl_id, _, index = bound_to.rpartition("_")
-        place = "hot water" if index == DHW_INDEX else f"zone {index}"
-        text = f"{ctl_id} answered, for its {place}, but it cannot be put there: {err}"
-        _send_edit_error(connection, msg, ZoneAssignError(err.code, text))
+        if answered:
+            ctl_id, _, index = zone_id.rpartition("_")
+            place = "hot water" if index == DHW_INDEX else f"zone {index}"
+            text = f"{ctl_id} answered, for its {place}, but it cannot be put there"
+            err = ZoneAssignError(err.code, f"{text}: {err}")
+        _send_edit_error(connection, msg, err)
         return
-    result = {"zone_id": bound_to}
-    if new_schema == schema:
+    _LOGGER.info("RAMSES RF UI: %s: %s has %r", dev_id, zone_id, listed)
+    result = {"zone_id": zone_id, "listed": listed}
+    is_there = listed == dev_id or (listed is None and answered)
+    if not is_there or new_schema == schema:
         connection.send_result(msg["id"], {"schema": schema, **result})
         return
     await _save_schema(hass, connection, msg, entry, new_schema, result=result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_FAKED_CHECK,
+        probatio.Required("device_id"): str,
+        probatio.Required("zone_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_faked_check(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Ask a controller whether it has a faked sensor in a zone.
+
+    When it has, and the schema does not have it there, the sensor is put
+    there and ramses_cc reloads.  Nothing else is changed: not when the
+    controller has another sensor there, or none.
+
+    :param hass: Home Assistant instance.
+    :type hass: HomeAssistant
+    :param connection: The websocket connection of the caller.
+    :type connection: ActiveConnection
+    :param msg: The websocket message.
+    :type msg: dict[str, Any]
+    :returns: Nothing; the result is sent on the connection.
+    :rtype: None
+    """
+    if (coordinator := _coordinator_for(hass, connection, msg)) is None:
+        return
+    await _check_and_place(
+        hass,
+        connection,
+        msg,
+        coordinator.entry,
+        msg["zone_id"],
+        seconds=CHECK_NOW,
+        answered=False,
+    )
 
 
 @websocket_api.require_admin

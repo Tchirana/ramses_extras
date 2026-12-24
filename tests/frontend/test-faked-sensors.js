@@ -121,6 +121,7 @@ const options = (selector) =>
   }));
 const note = () => dialog().querySelector('.ok-note')?.textContent ?? null;
 const error = () => dialog().querySelector('.error')?.textContent ?? null;
+const warning = () => dialog().querySelector('.warn-note')?.textContent ?? null;
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -238,10 +239,11 @@ describe('adding a faked sensor', () => {
     await click('.dialog [data-faked-cancel]');
     expect(dialog()).not.toBeNull();
 
-    answer({ schema: {}, zone_id: `${CTL}_02` });
+    answer({ schema: {}, zone_id: `${CTL}_02`, listed: ROOM });
     await jest.advanceTimersByTimeAsync(10);
-    expect(note()).toMatch(
-      `Controller ${CTL} answered, for Bath (zone 02). Check that the controller shows it`
+    expect(note()).toBe(
+      `Bound: controller ${CTL} has this sensor for Bath (zone 02). ` +
+        'RAMSES RF reloads, and sends the temperature within a minute or two.'
     );
     expect(button().textContent.trim()).toBe('Bind again');
   });
@@ -326,21 +328,92 @@ describe('a faked sensor', () => {
 
   test('says so when the controller answers for another zone', async () => {
     tree = makeTree({ others: [unbound()] });
-    answers['faked/bind'] = () => ({ schema: {}, zone_id: `${CTL}_02` });
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: `${CTL}_02`, listed: ROOM });
     await openPanel();
     await click('.assign-btn[data-faked]');
     choose('#faked-zone', `${CTL}_01`);
     await click('[data-faked-bind]');
 
     expect(note()).toMatch(
-      'answered, for Bath (zone 02). That is not what you picked: the sensor was put there.'
+      'has this sensor for Bath (zone 02). That is not what you picked: the sensor was put there.'
     );
     expect(root.querySelector('#faked-zone').value).toBe(`${CTL}_02`);
 
     // Nor one the panel does not show.
-    answers['faked/bind'] = () => ({ schema: {}, zone_id: '01:200000_07' });
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: '01:200000_07', listed: ROOM });
     await click('[data-faked-bind]');
-    expect(note()).toMatch('Controller 01:200000 answered, for zone 07. That is not');
+    expect(note()).toMatch('controller 01:200000 has this sensor for zone 07. That is not');
+  });
+
+  test('is not bound when the controller does not have it: Check asks again', async () => {
+    tree = makeTree({ others: [unbound()] });
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: `${CTL}_02`, listed: '' });
+    await openPanel();
+    await click('.assign-btn[data-faked]');
+    const button = (name) => root.querySelector(`[data-faked-${name}]`);
+    expect([button('check').textContent.trim(), button('check').disabled]).toEqual(['Check', true]);
+    choose('#faked-zone', `${CTL}_01`);
+    await click('[data-faked-bind]');
+
+    expect(error()).toMatch(
+      `Not bound yet: controller ${CTL} answered for Bath (zone 02), but has no sensor there.`
+    );
+    expect([note(), warning()]).toEqual([null, null]);
+    expect(button('bind').textContent.trim()).toBe('Bind');
+
+    // It asks where the controller answered, and does not bind.
+    let answer;
+    answers['faked/check'] = () => new Promise((resolve) => (answer = resolve));
+    await click('[data-faked-check]');
+    expect(sent.at(-1)).toEqual({
+      type: `${WS}/faked/check`,
+      device_id: ROOM,
+      zone_id: `${CTL}_02`,
+    });
+    expect(error()).toBeNull();
+    expect(button('check').textContent.trim()).toBe('Checking…');
+    expect([button('check').disabled, button('bind').disabled]).toEqual([true, true]);
+    answer({ schema: {}, zone_id: `${CTL}_02`, listed: ROOM });
+    await jest.advanceTimersByTimeAsync(10);
+    expect(note()).toMatch(/^Bound: controller .* RAMSES RF reloads, and sends/);
+    expect(button('bind').textContent.trim()).toBe('Bind again');
+  });
+
+  test('that the controller answered for, but it does not say more', async () => {
+    tree = makeTree({ others: [unbound()] });
+    answers['faked/bind'] = () => ({ schema: {}, zone_id: `${CTL}_02`, listed: null });
+    await openPanel();
+    await click('.assign-btn[data-faked]');
+    choose('#faked-zone', `${CTL}_02`);
+    await click('[data-faked-bind]');
+
+    expect(warning()).toMatch('did not say whether it has the sensor now. Look on the controller');
+    expect([note(), error()]).toEqual([null, null]);
+    // Not left there after the next answer.
+    answers['faked/check'] = () => ({ schema: {}, zone_id: `${CTL}_02`, listed: ROOM });
+    await click('[data-faked-check]');
+    expect([warning(), error()]).toEqual([null, null]);
+  });
+
+  test.each([
+    // In the zone already: no reload to wait for.
+    [ROOM, 'note', `Bound: controller ${CTL} has this sensor for Bath (zone 02).`],
+    ['', 'error', /^Not bound: controller .* for Bath \(zone 02\), and has no sensor there\./],
+    ['34:000009', 'error', /and has another sensor there, 34:000009\./],
+    [null, 'error', `Controller ${CTL} did not answer. Try again in a moment.`],
+  ])('in a zone can be checked: the controller has %j', async (listed, kind, text) => {
+    tree = makeTree({ extra: [bound()] });
+    answers['faked/check'] = () => ({ schema: {}, zone_id: `${CTL}_02`, listed });
+    await openPanel();
+    await click('button.chip.faked');
+    await click('[data-faked-check]');
+
+    expect(sent.map((m) => m.type)).toEqual([`${WS}/faked/check`]);
+    const shown = { note: note(), error: error() };
+    if (text instanceof RegExp) expect(shown[kind]).toMatch(text);
+    else expect(shown[kind]).toBe(text);
+    expect(shown[kind === 'note' ? 'error' : 'note']).toBeNull();
+    expect(warning()).toBeNull();
   });
 
   test('stays unbound when the controller does not answer', async () => {
