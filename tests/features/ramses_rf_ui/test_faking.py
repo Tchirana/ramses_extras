@@ -86,6 +86,15 @@ def test_add_sensor(device_type: str, name: str, trait: dict[str, str]) -> None:
     assert schema == before
 
 
+def test_add_sensor_has_an_owner_when_the_schema_has_none() -> None:
+    # Act
+    new = faking.add_sensor({CTL: {}}, ROOM, "THM")
+
+    # Assert: what ramses_cc takes for ours; without one it has to be accepted
+    assert new[ROOM]["_owner"] == "me"
+    assert "_owner" not in new
+
+
 def test_new_device_id_is_not_one_in_use() -> None:
     # Arrange: one in a zone of the schema only, one only seen on the air
     schema = {CTL: {"zones": {"00": {"sensor": "03:002000"}}}}
@@ -857,6 +866,46 @@ def test_ws_systems_tree_without_the_devices_that_were_removed() -> None:
     # Assert
     others = [d["id"] for d in conn.results[0]["other_devices"]]
     assert others == ["03:000002", "03:000003"]
+
+
+@pytest.mark.parametrize(
+    ("traits", "metadata", "status", "enabled"),
+    [
+        # In the schema as ours: ramses_cc keeps no record of it, and gives
+        # one it has no record of the status of a new device.
+        ({"_owner": "me"}, {}, "accepted", True),
+        # New to ramses_cc as well, someone else's, and not in the schema.
+        ({"_owner": "me"}, {ROOM: object()}, "new", False),
+        ({"_owner": "neighbour"}, {}, "new", False),
+        (None, {}, "new", False),
+    ],
+)
+def test_ws_discovery_devices_new_only_when_ramses_cc_has_it_as_new(
+    traits: dict[str, Any] | None,
+    metadata: dict[str, Any],
+    status: str,
+    enabled: bool,
+) -> None:
+    # Arrange
+    house = _House({"_owner": "me", **({ROOM: traits} if traits else {})})
+    _with_layout(house)
+    entry = MagicMock()
+    entry.to_dict.return_value = {
+        "device_id": ROOM,
+        "status": "new",
+        "enabled": False,
+    }
+    house.coordinator.discovery_manager.get_devices.return_value = [entry]
+    house.coordinator.discovery_manager.metadata = metadata
+    conn = _Connection()
+
+    # Act
+    websocket_commands.ws_discovery_devices(house.hass, conn, {"id": 1})
+
+    # Assert: ramses_cc can only disable what it has a record of
+    [device] = conn.results[0]["devices"]
+    assert (device["status"], device["enabled"]) == (status, enabled)
+    assert device["recorded"] is (ROOM in metadata)
 
 
 def test_ws_discovery_devices_faked_as_in_the_schema() -> None:

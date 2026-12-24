@@ -470,7 +470,8 @@ evofw3 type can, a Honeywell HGI80 cannot.
    If it does not, click the **faked** mark and bind again.
 
 You can close the dialog in between: the sensor waits under _Other devices_, with
-a **Bind** button.
+a **Bind** button. It does not have to be accepted in Device management: you added
+it yourself, so it is **accepted** from the start.
 
 From then on its temperature is sent when it changed by 0.1 °C or more (looked at
 once a minute), and at least every 15 minutes. **When the Home Assistant sensor
@@ -601,7 +602,9 @@ devices and are not listed.
 | new            | **Accept**: add it to the schema. **Discard**: ignore it (after a confirmation).                                                                         |
 | accepted, lost | **Disable** / **Enable**: stop or start using it, it stays in the schema. **Remove**: take it out of the schema (after a confirmation).           |
 
-These call the `ramses_cc` services, as its _Review discovered devices_ does.
+These call the `ramses_cc` services, as its _Review discovered devices_ does. An
+accepted device that `ramses_cc` keeps no record of, such as a faked sensor, only
+has **Remove**.
 
 **Remove** changes the schema only: the device and its entities stay in Home
 Assistant until you [delete them there](#delete-a-zone).

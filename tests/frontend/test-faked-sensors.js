@@ -452,3 +452,22 @@ describe('a faked sensor', () => {
     expect(root.querySelector('[data-faked-remove]')).toBeNull();
   });
 });
+
+describe('Device management', () => {
+  const actions = (row) => {
+    const cells = document.createElement('table');
+    const Panel = customElements.get('ramses-rf-ui-panel');
+    const panel = new Panel();
+    panel._tab = 'devices';
+    panel._hass = hass;
+    panel._data = { accepted: { hgi: true, controller: true }, owners: ['me'], devices: [] };
+    cells.innerHTML = panel._renderRow({ device_id: ROOM, enabled: true, in_schema: true, ...row });
+    return [...cells.querySelectorAll('[data-action]')].map((b) => b.dataset.action);
+  };
+
+  test('has no Disable for a device ramses_cc keeps no record of', () => {
+    expect(actions({ status: 'accepted', recorded: false })).toEqual(['remove']);
+    expect(actions({ status: 'accepted', recorded: true })).toEqual(['disable', 'remove']);
+    expect(actions({ status: 'new', recorded: true })).toEqual(['accept', 'discard']);
+  });
+});

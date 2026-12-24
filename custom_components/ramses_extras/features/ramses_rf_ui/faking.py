@@ -36,7 +36,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 from ramses_rf.const import SZ_SENSOR
 
-from .accept_gate import SZ_OWNER
+from .accept_gate import SZ_OWNER, root_owner
 from .cc import CC_DOMAIN, CcCoordinator, loaded_coordinator
 from .const import SZ_CLASS_TRAIT
 from .health import CONF_SCHEMA
@@ -224,9 +224,9 @@ def add_sensor(
     traits: dict[str, Any] = {
         SZ_CLASS_TRAIT: device_type,
         SZ_FAKED: True,
+        # Without one it would have to be accepted, as a device heard is.
+        SZ_OWNER: root_owner(schema),
     }
-    if isinstance(owner := new.get(SZ_OWNER), str):
-        traits[SZ_OWNER] = owner
     if name.strip():
         traits[SZ_ZONE_NAME] = name.strip()
     new[dev_id] = traits

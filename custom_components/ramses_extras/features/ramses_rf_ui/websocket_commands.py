@@ -54,7 +54,9 @@ from ramses_rf.const import SZ_ACTUATORS, SZ_SENSOR, SZ_ZONES
 from ramses_rf.schemas import SCH_GLOBAL_SCHEMAS
 
 from .accept_gate import (
+    ACCEPTED,
     CONTROLLER_PREFIXES,
+    accepted_in_schema,
     accepted_roles,
     foreign_gateways,
     owner_choices,
@@ -446,12 +448,27 @@ def _is_child_id(device_id: Any) -> bool:
 
 
 def _scan_devices(coordinator: CcCoordinator) -> list[dict[str, Any]]:
-    """Return the passive device scan entries of real devices."""
-    return [
-        entry
-        for entry in _all_scan_entries(coordinator)
-        if not _is_child_id(entry.get("device_id"))
-    ]
+    """Return the passive device scan entries of real devices.
+
+    ramses_cc keeps no record of a device that was in the schema before
+    it was heard, such as a faked sensor, and then gives it the status of
+    a new one.  It is not: as ramses_cc's own review does, one of ours in
+    the schema counts as accepted.  ``recorded`` is False for a device
+    without a record: ramses_cc cannot disable it.
+    """
+    manager = _scan_manager(coordinator)
+    recorded = manager.metadata if manager else {}
+    schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
+    devices = []
+    for entry in _all_scan_entries(coordinator):
+        dev_id = str(entry.get("device_id"))
+        if _is_child_id(dev_id):
+            continue
+        entry = {**entry, "recorded": dev_id in recorded}
+        if not entry["recorded"] and accepted_in_schema(schema, dev_id):
+            entry.update(status=ACCEPTED, enabled=True)
+        devices.append(entry)
+    return devices
 
 
 def _scan_zone_evidence(coordinator: CcCoordinator) -> dict[str, str]:
