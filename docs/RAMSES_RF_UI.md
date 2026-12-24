@@ -505,7 +505,9 @@ every faked sensor that was in a zone: its id, device type, name and zone, and
 
 1. Wait until the controller reports the sensor again: RAMSES RF then lists it as
    a real one, in its zone or under _Other devices_. **Sync topology** on the
-   gateway (HGI) speeds that up.
+   gateway (HGI) speeds that up. To get the controller to report it, Ramses
+   Extras sends its temperature five times within 10 seconds, once, when its zone
+   is back in the schema but the sensor is not in it at all.
 2. Click **Restore faked** on the sensor: the orange icon at the right in its zone
    (picture below), or the button under _Other devices_, in Device management and
    in Health. Whether it is new, accepted or removed there does not matter.

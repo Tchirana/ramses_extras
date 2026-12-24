@@ -1,5 +1,6 @@
 """Tests for the faked room and hot water sensors (ramses_rf_ui faking)."""
 
+import asyncio
 import copy
 import inspect
 from datetime import UTC, datetime, timedelta, timezone
@@ -227,6 +228,29 @@ class _House:
         self.store = MagicMock(
             async_load=AsyncMock(return_value=None), async_save=AsyncMock()
         )
+        # What is sent past ramses_cc, and what ramses_rf may send for.
+        self.sent: list[tuple[str, str, float]] = []
+        self.allowed: set[str] = set()
+        self.waited: list[float] = []
+        client = self.coordinator.client
+        client.engine.add_to_include = self.allowed.add
+        client.engine.remove_from_include = self.allowed.remove
+        client.dispatcher.send = AsyncMock(side_effect=self._send)
+        self.tasks: list[asyncio.Task[None]] = []
+        self.hass.async_create_background_task = self._in_background
+
+    def _in_background(self, coro: Any, _name: str) -> asyncio.Task[None]:
+        self.tasks.append(asyncio.create_task(coro))
+        return self.tasks[-1]
+
+    async def _send(self, command: Any) -> None:
+        assert command.src == command.dst
+        assert command.src.id in self.allowed
+        temperature = command.data["temperature"]
+        self.sent.append((command.src.id, command.action.value, temperature))
+
+    async def _sleep(self, seconds: float) -> None:
+        self.waited.append(seconds)
 
     def _update_entry(self, entry: Any, *, options: dict[str, Any]) -> None:
         entry.options = options
@@ -269,8 +293,13 @@ class _House:
         """Move the clock, check, and return the calls it made."""
         self.now += timedelta(minutes=minutes)
         self.hass.services.async_call.reset_mock()
-        with patch.object(faking.dt_util, "utcnow", side_effect=lambda: self.now):
+        self.sent.clear()
+        with (
+            patch.object(faking.dt_util, "utcnow", side_effect=lambda: self.now),
+            patch.object(faking.asyncio, "sleep", self._sleep),
+        ):
             await feed.async_check(self.now)
+            await asyncio.gather(*self.tasks, return_exceptions=True)
         return self.calls()
 
     def calls(self) -> list[tuple[str, Any, Any]]:
@@ -1487,3 +1516,240 @@ async def test_the_zone_a_sensor_was_in_is_remembered() -> None:
     house.entry.options = {"schema": _schema()}
     await house.check(feed)
     assert [s["zone"] for s in feed.restorable({})] == [f"{CTL}_00", f"{CTL}_HW"]
+
+
+# ---- Call for a sensor that is gone -----------------------------------
+
+CALLED = [(ROOM, "put_sensor_temp", 20.0)] * 5
+
+
+def _with(
+    zones: dict[str, Any] | None = None, *, hot_water: bool = False
+) -> dict[str, Any]:
+    """Return a schema that was cleared, with only these zones back."""
+    schema = _cleared()
+    schema[CTL]["zones"] = zones or {}
+    if hot_water:
+        schema[CTL]["stored_hotwater"] = {"hotwater_valve": "13:000001"}
+    return schema
+
+
+async def _reset(
+    schema: dict[str, Any], sources: dict[str, str] | None = None
+) -> tuple[_House, Any]:
+    """Return a house whose schema was cleared, and is this one now."""
+    house = _House(_placed())
+    _with_layout(house)
+    feed = house.feed({ROOM: HALL} if sources is None else sources)
+    await house.check(feed)
+    house.entry.options = {"schema": schema}
+    return house, feed
+
+
+async def test_a_sensor_that_a_zone_should_have_is_called_for_once() -> None:
+    # Arrange
+    house, feed = await _reset(_with({"00": {}}))
+
+    # Act / Assert: five times in ten seconds, allowed only that long
+    assert await house.check(feed) == []
+    assert house.sent == CALLED
+    assert house.waited == [2, 2, 2, 2]
+    assert house.allowed == set()
+    # It is not a report of the sensor: that has to come from ramses_rf
+    assert _state_of(house) == WAITING
+    # Only once, also over a restart
+    await house.check(feed)
+    assert house.sent == []
+    house.store.async_load.return_value = house.store.async_save.await_args.args[0]
+    feed = house.feed({})
+    with patch.object(faking, "async_track_time_interval"):
+        await feed.async_start()
+    await house.check(feed, 60)
+    assert house.sent == []
+    # Until it was reported, and is gone again
+    house.entry.options = {"schema": _cleared(ROOM, _class="THM")}
+    await house.check(feed)
+    assert house.sent == []
+    house.entry.options = {"schema": _with({"00": {}})}
+    await house.check(feed)
+    assert house.sent == CALLED
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        # Nothing yet, or without the controller, or the zone.
+        {},
+        {"_owner": "home"},
+        _with(),
+        _with({"01": {}}),
+        # The sensor is there: in a zone, as another device, not accepted.
+        _with({"00": {"sensor": ROOM}}),
+        _with({"00": {}}) | {"orphans_heat": [ROOM]},
+        _with({"00": {}}) | {"device_comments": {ROOM: "Likely THM."}},
+    ],
+)
+async def test_no_call_before_the_zone_is_back_without_the_sensor(
+    schema: dict[str, Any],
+) -> None:
+    # Arrange
+    house, feed = await _reset(schema)
+
+    # Act / Assert: nothing, and that was not the one time
+    await house.check(feed)
+    assert house.sent == []
+    house.entry.options = {"schema": _with({"00": {}})}
+    await house.check(feed)
+    assert house.sent == CALLED
+
+
+@pytest.mark.parametrize(
+    "zone", [{"sensor": VALVE, "actuators": [VALVE]}, {"sensor": THERMOSTAT}]
+)
+async def test_call_also_when_the_zone_has_another_sensor(zone: dict[str, Any]) -> None:
+    house, feed = await _reset(_with({"00": zone}))
+    await house.check(feed)
+    assert house.sent == CALLED
+
+
+async def test_call_for_the_hot_water() -> None:
+    # Arrange: its controller is back, but not the hot water
+    house, feed = await _reset(_with({"00": {}}), {WATER: HALL})
+    house.states[HALL] = _state("55.5")
+    await house.check(feed)
+    assert house.sent == []
+
+    # Act
+    house.entry.options = {"schema": _with(hot_water=True)}
+    await house.check(feed)
+
+    # Assert
+    assert house.sent == [(WATER, "put_dhw_temp", 55.5)] * 5
+
+
+async def test_no_call_for_a_sensor_that_was_removed_on_purpose() -> None:
+    # Arrange: with the ramses_cc action, or in the panel
+    removed, feed = await _reset(_with({"00": {}}))
+    removed.coordinator.removed_devices = {ROOM}
+    forgotten, other = await _reset(_with({"00": {}}))
+    await other.async_forget(ROOM)
+
+    # Act
+    await removed.check(feed)
+    await forgotten.check(other)
+
+    # Assert
+    assert removed.sent == forgotten.sent == []
+
+
+async def test_no_call_for_a_sensor_that_was_heard_or_is_lost() -> None:
+    # Arrange: heard by ramses_rf, but not in the schema yet
+    heard, feed = await _reset(_with())
+    await heard.check(feed)
+    last = (heard.now + timedelta(seconds=30)).astimezone().replace(tzinfo=None)
+    _rows(heard, {"device_id": ROOM, "status": "new", "last_seen": last.isoformat()})
+    heard.entry.options = {"schema": _with({"00": {}})}
+    # Its zone is back after a month
+    lost, other = await _reset(_with())
+    await lost.check(other)
+    lost.entry.options = {"schema": _with({"00": {}})}
+
+    # Act
+    await heard.check(feed)
+    await lost.check(other, 30 * DAYS)
+
+    # Assert
+    assert (_state_of(heard), _state_of(lost)) == (SEEN, IS_LOST)
+    assert heard.sent == lost.sent == []
+
+
+async def test_no_call_without_a_temperature() -> None:
+    # Arrange
+    none, feed = await _reset(_with({"00": {}}), {})
+    house, other = await _reset(_with({"00": {}}))
+
+    # Act / Assert: no source; one without a value now, or out of range
+    await none.check(feed)
+    assert none.tasks == []
+    for value in ("unavailable", "61"):
+        house.states[HALL] = _state(value)
+        await house.check(other)
+        assert house.sent == []
+    assert house.allowed == set()
+    house.states[HALL] = _state("20.0")
+    await house.check(other)
+    assert house.sent == CALLED
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("no gateway to send with"), asyncio.CancelledError()]
+)
+async def test_a_call_that_was_not_sent_is_made_again(error: BaseException) -> None:
+    # Arrange: no gateway that can send, or ramses_cc reloads: the third fails
+    house, feed = await _reset(_with({"00": {}}))
+    send = house.coordinator.client.dispatcher.send
+    send.side_effect = [None, None, error]
+
+    # Act / Assert
+    await house.check(feed)
+    assert send.await_count == 3
+    assert house.allowed == set()
+    send.side_effect = house._send
+    await house.check(feed)
+    assert house.sent == CALLED
+    await house.check(feed)
+    assert house.sent == []
+
+
+async def test_one_call_that_fails_does_not_stop_the_next() -> None:
+    # Arrange
+    house, feed = await _reset(
+        _with({"00": {}}, hot_water=True), {ROOM: "sensor.none", WATER: HALL}
+    )
+
+    # Act
+    await house.check(feed)
+
+    # Assert
+    assert house.sent == [(WATER, "put_dhw_temp", 20.0)] * 5
+
+
+async def test_a_sensor_restored_during_the_call_can_still_send() -> None:
+    # Arrange
+    house, feed = await _reset(_with({"00": {}}))
+
+    async def restore(_command: Any) -> None:
+        house.entry.options = {"schema": _placed()}
+
+    house.coordinator.client.dispatcher.send.side_effect = restore
+
+    # Act
+    await house.check(feed)
+
+    # Assert
+    assert house.allowed == {ROOM}
+
+
+async def test_one_call_at_a_time_and_none_after_a_stop() -> None:
+    # Arrange: a call that takes longer than the time to the next check
+    house, feed = await _reset(_with({"00": {}}))
+    never = asyncio.Event()
+    send = house.coordinator.client.dispatcher.send
+
+    async def wait(_command: Any) -> None:
+        await never.wait()
+
+    send.side_effect = wait
+
+    # Act
+    await feed.async_check()
+    await asyncio.sleep(0)
+    await feed.async_check()
+    await asyncio.sleep(0)
+
+    # Assert
+    assert (len(house.tasks), send.call_count) == (1, 1)
+    feed.async_stop()
+    await asyncio.wait(house.tasks, timeout=1)
+    assert house.tasks[0].cancelled()
+    assert house.allowed == set()
