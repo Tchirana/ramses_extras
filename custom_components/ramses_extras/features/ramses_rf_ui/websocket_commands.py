@@ -72,6 +72,7 @@ from .const import SZ_DEVICE_COMMENTS
 from .faking import (
     DHW_INDEX,
     KINDS,
+    TYPE_PREFIXES,
     add_sensor,
     async_bind,
     get_feed,
@@ -316,6 +317,11 @@ def ws_systems_tree(
     tree["zone_device_types"] = [
         {"type": dev_type, "role": role, "name": name}
         for dev_type, (role, name) in ZONE_DEVICE_TYPES.items()
+    ]
+    tree["faked_types"] = [
+        {"type": dev_type, "kind": kind, "prefix": prefix, "name": name}
+        for kind, faked in KINDS.items()
+        for dev_type, (prefix, name) in faked.types.items()
     ]
     connection.send_result(msg["id"], tree)
 
@@ -1136,7 +1142,7 @@ async def ws_device_order(
 @websocket_api.websocket_command(
     {
         probatio.Required("type"): WS_FAKED_ADD,
-        probatio.Required("kind"): probatio.In(list(KINDS)),
+        probatio.Required("device_type"): probatio.In(list(TYPE_PREFIXES)),
         probatio.Optional("name", default=""): str,
         probatio.Optional("source"): str,
     }
@@ -1147,6 +1153,7 @@ async def ws_faked_add(
 ) -> None:
     """Add a faked room or hot water sensor; the result has its id.
 
+    Which of the two it is follows from its device type.
     It is in no zone until it is bound.  Writes the ramses_cc system
     schema; ramses_cc then reloads.
 
@@ -1167,9 +1174,10 @@ async def ws_faked_add(
     schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
     known = [str(getattr(dev, "id", "")) for dev in coordinator.devices]
     known += [str(dev.get("device_id")) for dev in _scan_devices(coordinator)]
-    dev_id = new_device_id(msg["kind"], schema, known)
-    new_schema = add_sensor(schema, dev_id, msg["kind"], msg.get("name") or "")
-    _LOGGER.info("RAMSES RF UI: faked %s sensor %s added", msg["kind"], dev_id)
+    device_type = msg["device_type"]
+    dev_id = new_device_id(device_type, schema, known)
+    new_schema = add_sensor(schema, dev_id, device_type, msg.get("name") or "")
+    _LOGGER.info("RAMSES RF UI: faked sensor %s (%s) added", dev_id, device_type)
     await _save_schema(
         hass,
         connection,

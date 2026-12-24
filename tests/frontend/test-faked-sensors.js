@@ -66,6 +66,11 @@ const makeTree = ({ others = [], extra = [], water = [] } = {}) => ({
     { type: 'RND', role: 'sensor', name: 'Round thermostat' },
     { type: 'TRV', role: 'actuator', name: 'Radiator valve' },
   ],
+  faked_types: [
+    { type: 'THM', kind: 'room', prefix: '03', name: 'Thermostat' },
+    { type: 'RND', kind: 'room', prefix: '34', name: 'Round thermostat' },
+    { type: 'DHW', kind: 'dhw', prefix: '07', name: 'Hot water sensor' },
+  ],
 });
 
 const sensor = (entity_id, state, friendly_name, device_class = 'temperature') => ({
@@ -212,7 +217,7 @@ describe('adding a faked sensor', () => {
     await click('[data-faked-add]');
 
     expect(sent).toEqual([
-      { type: `${WS}/faked/add`, kind: 'room', name: 'Bath', source: 'sensor.hall' },
+      { type: `${WS}/faked/add`, device_type: 'THM', name: 'Bath', source: 'sensor.hall' },
     ]);
     expect(note()).toBe(`Added as ${ROOM}. Now bind it to the controller.`);
     expect(root.querySelector('#faked-zone').value).toBe(`${CTL}_02`);
@@ -241,14 +246,43 @@ describe('adding a faked sensor', () => {
     expect(button().textContent.trim()).toBe('Bind again');
   });
 
+  test('is of the device type picked, from those that fit the place', async () => {
+    answers['faked/add'] = () => ({ device_id: '34:123456', schema: {} });
+    await openPanel();
+    await click('[data-add-faked]');
+    const types = () => options('#faked-type').map((o) => o.text);
+    const type = () => root.querySelector('#faked-type');
+    expect([types(), type().disabled]).toEqual([['Pick a zone or the hot water first'], true]);
+
+    choose('#faked-zone', `${CTL}_01`);
+    expect(types()).toEqual(['Thermostat · THM, 03:', 'Round thermostat · RND, 34:']);
+    expect([type().value, type().disabled]).toEqual(['THM', false]);
+
+    // Kept for another zone, but not for the hot water.
+    choose('#faked-type', 'RND');
+    choose('#faked-zone', `${CTL}_02`);
+    expect(type().value).toBe('RND');
+    choose('#faked-zone', `${CTL}_HW`);
+    expect([types(), type().value]).toEqual([['Hot water sensor · DHW, 07:'], 'DHW']);
+
+    choose('#faked-zone', `${CTL}_02`);
+    choose('#faked-type', 'RND');
+    await click('[data-faked-add]');
+    expect(sent).toEqual([{ type: `${WS}/faked/add`, device_type: 'RND', name: '' }]);
+    expect(root.querySelector('#faked-type')).toBeNull();
+  });
+
   test('for the hot water is the other kind', async () => {
     answers['faked/add'] = () => ({ device_id: WATER, schema: {} });
     await openPanel();
     await click('[data-add-faked]');
+    // A thermostat picked for a zone first: not what is sent.
+    choose('#faked-zone', `${CTL}_01`);
+    choose('#faked-type', 'RND');
     choose('#faked-zone', `${CTL}_HW`);
     await click('[data-faked-add]');
 
-    expect(sent).toEqual([{ type: `${WS}/faked/add`, kind: 'dhw', name: '' }]);
+    expect(sent).toEqual([{ type: `${WS}/faked/add`, device_type: 'DHW', name: '' }]);
     expect(options('#faked-zone').map((o) => o.value)).toEqual([`${CTL}_HW`]);
   });
 

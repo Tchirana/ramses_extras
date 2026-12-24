@@ -435,15 +435,27 @@ A faked sensor is a **virtual** device: `ramses_cc` sends the temperature of a
 Home Assistant sensor to the controller, as a real thermostat or hot water
 sensor does. So a zone can follow any temperature sensor Home Assistant knows.
 
-There are two kinds: a **room sensor** for a zone (`THM`) and a **hot water
-sensor** (`DHW`). Radiator valves and relays cannot be faked. The gateway must
-be able to send as another device: an evofw3 type can, a Honeywell HGI80 cannot.
+There are two kinds: a **room sensor** for a zone and a **hot water sensor**.
+You pick which device it pretends to be, from the types that fit:
+
+| For       | Device type                        | Its id starts with |
+| --------- | ---------------------------------- | ------------------ |
+| A zone    | Thermostat (`THM`)                 | `03:`              |
+| A zone    | Digital thermostat, DTS92 (`DTS`)  | `12:`              |
+| A zone    | Digital thermostat, DTS92E (`DT2`) | `22:`              |
+| A zone    | Round thermostat, TR87RF (`RND`)   | `34:`              |
+| Hot water | Hot water sensor (`DHW`)           | `07:`              |
+
+They all do the same: only the id, which the controller sees, is different. If the
+controller does not accept one, remove it and add another type. Radiator valves and
+relays cannot be faked. The gateway must be able to send as another device: an
+evofw3 type can, a Honeywell HGI80 cannot.
 
 <a href="ramses-rf-ui/dialog-faked.png"><img src="ramses-rf-ui/dialog-faked.png" width="900" alt="The dialog to add a faked sensor, and the dialog to bind it"/></a>
 
 1. Click **Add faked sensor** on the controller. Pick the zone (or the hot
-   water), the Home Assistant sensor the temperature comes from, and a name if
-   you like. A zone that has a sensor already cannot be picked: take that sensor
+   water), the device type, the Home Assistant sensor the temperature comes from,
+   and a name if you like. A zone that has a sensor already cannot be picked: take that sensor
    out first. **Add sensor** puts the device in the schema, and `ramses_cc`
    reloads.
 2. The controller does not know the sensor yet. On the controller, start binding

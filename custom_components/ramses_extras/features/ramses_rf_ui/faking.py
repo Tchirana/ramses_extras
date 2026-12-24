@@ -45,6 +45,7 @@ from .zone_assign import (
     ROLE_SENSOR,
     SZ_ORPHANS_HEAT,
     SZ_ZONE_NAME,
+    ZONE_DEVICE_TYPES,
     ZoneAssignError,
     assign_to_zone,
     remove_from_lists,
@@ -84,8 +85,9 @@ _DEVICE_ID: Final = re.compile(r"\b\d\d:\d{6}\b")
 class FakedKind:
     """What ramses_cc needs for a kind of faked sensor.
 
-    :param device_class: The ``_class`` of a new one.
-    :param prefix: The device type a new id starts with.
+    :param types: The device types a new one can be: the ``_class``, with
+        what its id starts with and a name for the panel.  The first is
+        the one the ramses_cc wiki recommends.
     :param offer: The codes it offers the controllers when binding: those
         of a real thermostat (DTS92, T87RF) or hot water sensor (CS92).
     :param confirm: The code it confirms the controller's answer with, as
@@ -95,8 +97,7 @@ class FakedKind:
     :param highest: The highest temperature that action accepts.
     """
 
-    device_class: str
-    prefix: str
+    types: Mapping[str, tuple[str, str]]
     offer: tuple[str, ...]
     confirm: str
     action: str
@@ -106,9 +107,35 @@ class FakedKind:
 
 KINDS: Final[dict[str, FakedKind]] = {
     KIND_ROOM: FakedKind(
-        "THM", "03", ("2309", "30C9", "0008"), "2309", "put_room_temp", -20, 60
+        {
+            dev_type: (prefix, ZONE_DEVICE_TYPES[dev_type][1])
+            for dev_type, prefix in (
+                ("THM", "03"),
+                ("DTS", "12"),
+                ("DT2", "22"),
+                ("RND", "34"),
+            )
+        },
+        ("2309", "30C9", "0008"),
+        "2309",
+        "put_room_temp",
+        -20,
+        60,
     ),
-    KIND_DHW: FakedKind("DHW", "07", ("1260",), "1260", "put_dhw_temp", 0, 99),
+    KIND_DHW: FakedKind(
+        {"DHW": ("07", "Hot water sensor")},
+        ("1260",),
+        "1260",
+        "put_dhw_temp",
+        0,
+        99,
+    ),
+}
+# What the id of each device type starts with.
+TYPE_PREFIXES: Final[dict[str, str]] = {
+    dev_type: prefix
+    for kind in KINDS.values()
+    for dev_type, (prefix, _) in kind.types.items()
 }
 
 
@@ -127,7 +154,7 @@ def sensor_kind(schema: Mapping[str, Any], dev_id: str) -> str | None:
     if not is_faked(traits) or not isinstance(traits, Mapping):
         return None
     device_class = str(traits.get(SZ_CLASS_TRAIT) or "").upper()
-    if device_class == KINDS[KIND_DHW].device_class:
+    if device_class in KINDS[KIND_DHW].types:
         return KIND_DHW
     return KIND_ROOM if zone_role(device_class) == ROLE_SENSOR else None
 
@@ -152,14 +179,16 @@ def placed_in(schema: Mapping[str, Any], dev_id: str) -> str | None:
     return None
 
 
-def new_device_id(kind: str, schema: Mapping[str, Any], known: Iterable[str]) -> str:
+def new_device_id(
+    device_type: str, schema: Mapping[str, Any], known: Iterable[str]
+) -> str:
     """Return a device id for a new faked sensor that nothing else has.
 
     A random one: neighbours with a faked sensor each should not have the
     same id.
 
-    :param kind: A key of ``KINDS``.
-    :type kind: str
+    :param device_type: A key of ``TYPE_PREFIXES``.
+    :type device_type: str
     :param schema: The ramses_cc system schema.
     :type schema: Mapping[str, Any]
     :param known: The ids of the devices ramses_cc has seen.
@@ -170,13 +199,13 @@ def new_device_id(kind: str, schema: Mapping[str, Any], known: Iterable[str]) ->
     taken = {*known, *_DEVICE_ID.findall(str(schema))}
     while True:
         # The range the ramses_cc wiki advises for faked devices.
-        dev_id = f"{KINDS[kind].prefix}:{random.randint(2000, 256999):06d}"
+        dev_id = f"{TYPE_PREFIXES[device_type]}:{random.randint(2000, 256999):06d}"
         if dev_id not in taken:
             return dev_id
 
 
 def add_sensor(
-    schema: Mapping[str, Any], dev_id: str, kind: str, name: str = ""
+    schema: Mapping[str, Any], dev_id: str, device_type: str, name: str = ""
 ) -> dict[str, Any]:
     """Return a copy of a schema with a new faked sensor, in no zone yet.
 
@@ -184,8 +213,8 @@ def add_sensor(
     :type schema: Mapping[str, Any]
     :param dev_id: The id of the new device.
     :type dev_id: str
-    :param kind: A key of ``KINDS``.
-    :type kind: str
+    :param device_type: A key of ``TYPE_PREFIXES``, saved as its ``_class``.
+    :type device_type: str
     :param name: Its name (``_name``); blank for none.
     :type name: str
     :returns: The new schema; the given one is not changed.
@@ -193,7 +222,7 @@ def add_sensor(
     """
     new = copy.deepcopy(dict(schema))
     traits: dict[str, Any] = {
-        SZ_CLASS_TRAIT: KINDS[kind].device_class,
+        SZ_CLASS_TRAIT: device_type,
         SZ_FAKED: True,
     }
     if isinstance(owner := new.get(SZ_OWNER), str):

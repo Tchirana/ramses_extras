@@ -64,22 +64,20 @@ def _placed() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("kind", "device_class", "name", "trait"),
-    [("room", "THM", " Hall ", {"_name": "Hall"}), ("dhw", "DHW", "  ", {})],
+    ("device_type", "name", "trait"),
+    [("RND", " Hall ", {"_name": "Hall"}), ("DHW", "  ", {})],
 )
-def test_add_sensor(
-    kind: str, device_class: str, name: str, trait: dict[str, str]
-) -> None:
+def test_add_sensor(device_type: str, name: str, trait: dict[str, str]) -> None:
     # Arrange
     schema = {"_owner": "me", "orphans_heat": [VALVE]}
     before = copy.deepcopy(schema)
 
     # Act
-    new = faking.add_sensor(schema, ROOM, kind, name)
+    new = faking.add_sensor(schema, ROOM, device_type, name)
 
     # Assert
     assert new[ROOM] == {
-        "_class": device_class,
+        "_class": device_type,
         "_faked": True,
         "_owner": "me",
         **trait,
@@ -95,7 +93,7 @@ def test_new_device_id_is_not_one_in_use() -> None:
 
     # Act
     with patch.object(faking.random, "randint", side_effect=numbers):
-        dev_id = faking.new_device_id("room", schema, ["03:003000"])
+        dev_id = faking.new_device_id("THM", schema, ["03:003000"])
 
     # Assert
     assert dev_id == "03:004000"
@@ -483,6 +481,57 @@ def _with_layout(house: _House) -> None:
         house.hass.data[layout_mod.DATA_KEY] = layout_mod.PanelLayout(house.hass)
 
 
+@pytest.mark.parametrize(
+    ("device_type", "dev_id", "kind"),
+    [
+        # What the ramses_cc wiki allows for a faked sensor.
+        ("THM", "03:004000", "room"),
+        ("DTS", "12:004000", "room"),
+        ("DT2", "22:004000", "room"),
+        ("RND", "34:004000", "room"),
+        ("DHW", "07:004000", "dhw"),
+    ],
+)
+async def test_ws_faked_add_is_of_the_type_picked(
+    device_type: str, dev_id: str, kind: str
+) -> None:
+    # Arrange
+    house = _House(_schema())
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    with patch.object(faking.random, "randint", return_value=4000):
+        await ws_faked_add(house.hass, conn, {"id": 1, "device_type": device_type})
+
+    # Assert
+    assert not conn.errors
+    assert conn.results[0]["device_id"] == dev_id
+    assert house.schema[dev_id]["_class"] == device_type
+    assert faking.sensor_kind(house.schema, dev_id) == kind
+
+
+def test_ws_systems_tree_has_the_types_to_pick_from() -> None:
+    # Arrange
+    house = _House(_schema())
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    websocket_commands.ws_systems_tree(house.hass, conn, {"id": 1})
+
+    # Assert: per place, the one that is picked by default first
+    types = conn.results[0]["faked_types"]
+    assert [(t["kind"], t["type"], t["prefix"]) for t in types] == [
+        ("room", "THM", "03"),
+        ("room", "DTS", "12"),
+        ("room", "DT2", "22"),
+        ("room", "RND", "34"),
+        ("dhw", "DHW", "07"),
+    ]
+    assert all(t["name"] for t in types)
+
+
 async def test_ws_faked_add() -> None:
     # Arrange
     house = _House({"_owner": "me", CTL: {"zones": {"00": {}}}})
@@ -490,7 +539,7 @@ async def test_ws_faked_add() -> None:
     _with_layout(house)
     feed = house.feed({})
     conn = _Connection()
-    msg = {"id": 1, "kind": "room", "name": "Hall", "source": HALL}
+    msg = {"id": 1, "device_type": "THM", "name": "Hall", "source": HALL}
 
     # Act
     with patch.object(faking.random, "randint", side_effect=[2000, 3000]):

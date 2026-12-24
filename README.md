@@ -294,8 +294,9 @@ The panel, **RAMSES RF UI** in the sidebar, has four tabs:
     of a zone, and can be put in another zone again. The zone's own device
     stays in Home Assistant until you delete it there.
   - **Faked sensors**: **Add faked sensor** on a controller adds a virtual
-    room sensor (`THM`) or hot water sensor (`DHW`) that takes its
-    temperature from a Home Assistant sensor. **Bind** binds it to the
+    room sensor (as a `THM`, `DTS`, `DT2` or `RND` thermostat: you pick
+    which) or hot water sensor (`DHW`) that takes its temperature from a
+    Home Assistant sensor. **Bind** binds it to the
     controller that is waiting for a sensor, and puts it in the zone that
     controller answered for. Its temperature is sent when it changes and at least every 15
     minutes, and not while the Home Assistant sensor is unavailable. The
