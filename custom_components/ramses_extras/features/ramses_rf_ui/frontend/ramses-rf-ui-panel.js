@@ -2332,7 +2332,15 @@ class RamsesRfUiPanel extends HTMLElement {
             a === "accept" && block ? `title="${esc(block)}"` : ""
           }>${ACTIONS[a].label}</button>`;
         })
-        .join("") + (block ? `<div class="muted">${esc(block)}</div>` : "");
+        .join("");
+    // What a new device waits for is next to its status, the rest is at
+    // the end of the row.
+    const isNew = d.status === "new";
+    const decide = isNew
+      ? `<span class="decide">${busy ? "…" : buttons}</span>${
+          block ? `<div class="muted">${esc(block)}</div>` : ""
+        }`
+      : "";
     const weakButtons =
       this._tab === "health" && weakSignal(d)
         ? Object.entries(WEAK_ACTIONS)
@@ -2378,14 +2386,17 @@ class RamsesRfUiPanel extends HTMLElement {
               ? '<span class="chip faked" title="Faked: a virtual device, RAMSES RF sends for it">faked</span>'
               : ""
           }
-          ${health}</td>
+          ${health}
+          ${decide}</td>
         ${boundCell(d)}
         <td>${this._ownerCell(d, block)}</td>
         ${rssiCell(d)}
         <td title="Packets: ${esc(d.source_count ?? 0)} sent, ${esc(
           d.destination_count ?? 0,
         )} received">${ago(d.last_seen)}</td>
-        <td class="actions">${busy ? "…" : weakButtons + buttons}</td>
+        <td class="actions">${
+          busy ? (isNew ? "" : "…") : weakButtons + (isNew ? "" : buttons)
+        }</td>
       </tr>`;
   }
 
@@ -2782,6 +2793,12 @@ ${HOME_STYLE}
     color: var(--secondary-text-color);
   }
   .actions { white-space: nowrap; text-align: right; }
+  .decide { display: inline-block; margin: 2px 0; white-space: nowrap; }
+  .decide .act:first-child { margin-left: 0; }
+  /* On a phone below each other, so Bound to stays in view. */
+  @media (max-width: 600px) {
+    .decide .act { display: block; width: 100%; margin: 4px 0 0; }
+  }
   .owner-in {
     font: inherit; width: 90px; padding: 3px 6px; border-radius: 6px;
     border: 1px solid var(--divider-color);
