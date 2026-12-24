@@ -286,6 +286,7 @@ def ws_systems_tree(
 
     schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
     feed = get_feed(hass)
+    restorable = feed.restorable(schema) if feed else []
     tree = build_system_tree(
         schema if isinstance(schema, dict) else {},
         _devices_left(coordinator, schema),
@@ -299,6 +300,7 @@ def ws_systems_tree(
         # The address of a gateway is not for every dashboard user.
         with_port=connection.user.is_admin,
         feeds=feed.status(schema) if feed else None,
+        were_faked={sensor["id"]: sensor["zone"] for sensor in restorable},
     )
     mismatches = zone_name_mismatches(coordinator)
     for system in tree["systems"]:
@@ -328,7 +330,7 @@ def ws_systems_tree(
         {"type": dev_type, "role": role, "name": name}
         for dev_type, (role, name) in ZONE_DEVICE_TYPES.items()
     ]
-    tree["faked_restorable"] = feed.restorable(schema) if feed else []
+    tree["faked_restorable"] = restorable
     tree["faked_types"] = [
         {"type": dev_type, "kind": kind, "prefix": prefix, "name": name}
         for kind, faked in KINDS.items()

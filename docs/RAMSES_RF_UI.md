@@ -209,6 +209,8 @@ of a zone (`orphans_heat`).
   **Add to zone** will suggest it.
 - **Add to zone**: opens the zone dialog
   ([Put a device in a zone](#put-a-device-in-a-zone)).
+- **Restore faked**: on a device that was a [faked sensor](#restore-a-faked-sensor)
+  and no longer is one in the schema, instead of **Add to zone**.
 - **Bind**: on a [faked sensor](#faked-sensors) that is not bound yet, instead of
   **Add to zone**.
 - The whole section is a drop target: drop a zone's device here to take it
@@ -451,6 +453,10 @@ controller does not accept one, remove it and add another type. Radiator valves 
 relays cannot be faked. The gateway must be able to send as another device: an
 evofw3 type can, a Honeywell HGI80 cannot.
 
+**For now this seems to work only for RF2 zones.** It was tested on two controllers
+with the latest firmware, with **RF3 and legacy devices** checked in the
+configuration of the controller.
+
 <a href="ramses-rf-ui/dialog-faked.png"><img src="ramses-rf-ui/dialog-faked.png" width="900" alt="The dialog to add a faked sensor, and the dialog to bind it"/></a>
 
 1. Click **Add faked sensor** on the controller. Pick the zone (or the hot
@@ -482,11 +488,12 @@ The **faked** mark on the device:
 
 - **blue**: its temperature is being sent;
 - **orange**: nothing is sent, because it is not bound, has no Home Assistant
-  sensor, or that sensor is unavailable. Hover to see which.
+  sensor, that sensor is unavailable, or it is no longer a faked sensor in the
+  schema (see below). Hover to see which.
 
-Click the mark in the panel to pick another Home Assistant sensor, bind again or
-**Remove** the sensor. Removing it does not unbind it on the controller: do that
-there.
+It has the same colour in Device management. Click the mark on Home to pick
+another Home Assistant sensor, bind again or **Remove** the sensor. Removing it
+does not unbind it on the controller: do that there.
 
 #### Restore a faked sensor
 
@@ -498,14 +505,22 @@ every faked sensor that was in a zone: its id, device type, name and zone, and
 <a href="ramses-rf-ui/dialog-restore.png"><img src="ramses-rf-ui/dialog-restore.png" width="460" alt="The dialog to restore a faked sensor"/></a>
 
 1. Wait until the controller and its zones are back in the panel.
-2. Click **Restore faked** on the controller. The button is only there when there
-   is something to restore.
+2. Click **Restore faked** next to the sensor (picture below). RAMSES RF may have
+   found the sensor again by itself, as a real one: in its zone, or under _Other
+   devices_. If it is not in the panel at all, use **Restore faked** on the
+   controller. The buttons are only there when there is something to restore.
 3. The zone and the Home Assistant sensor are filled in as they were; you can
    change them. Click **Restore**.
+
+<a href="ramses-rf-ui/restore-faked.png"><img src="ramses-rf-ui/restore-faked.png" width="900" alt="Restore faked next to a sensor in its zone, and next to one under Other devices"/></a>
 
 The sensor gets the same id as before, so you do not have to bind it again: its
 temperature is sent again within a minute or two. If the controller no longer has
 it, bind it again.
+
+`ramses_cc` only knows a faked sensor after a reload, and it can skip that reload.
+If the **faked** mark stays orange for longer than two minutes, reload the RAMSES
+RF integration once in Home Assistant.
 
 **Forget** takes a sensor off this list. One that you removed with **Remove** is
 not on it. A new faked sensor is remembered within a minute after it is bound.

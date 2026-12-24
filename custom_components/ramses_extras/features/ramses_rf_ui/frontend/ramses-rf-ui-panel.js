@@ -34,6 +34,7 @@ const {
   sortableDevices,
   freeZoneIndexes,
   zoneHaName,
+  fakedMark,
   fakedPlaces,
   restorableOf,
   fakedStatus,
@@ -1682,7 +1683,8 @@ class RamsesRfUiPanel extends HTMLElement {
     root.querySelectorAll("[data-restore-faked]").forEach((b) =>
       b.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._openRestoreFaked(b.dataset.restoreFaked);
+        const { restoreFaked, restoreDevice } = b.dataset;
+        this._openRestoreFaked(restoreFaked, restoreDevice);
       }),
     );
     root.querySelectorAll("[data-faked]").forEach((b) =>
@@ -2333,6 +2335,8 @@ class RamsesRfUiPanel extends HTMLElement {
           }>${ACTIONS[a].label}</button>`;
         })
         .join("");
+    // What a faked sensor sends, as on Home.
+    const node = findDeviceNode(this._tree, d.device_id);
     // What a new device waits for is next to its status, the rest is at
     // the end of the row.
     const isNew = d.status === "new";
@@ -2381,11 +2385,7 @@ class RamsesRfUiPanel extends HTMLElement {
               ? ""
               : '<span class="chip off">disabled</span>'
           }
-          ${
-            d.faked
-              ? '<span class="chip faked" title="Faked: a virtual device, RAMSES RF sends for it">faked</span>'
-              : ""
-          }
+          ${fakedMark(this._hass, { ...node, faked: d.faked }, false)}
           ${health}
           ${decide}</td>
         ${boundCell(d)}
