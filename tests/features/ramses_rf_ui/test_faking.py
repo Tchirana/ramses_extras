@@ -1,0 +1,694 @@
+"""Tests for the faked room and hot water sensors (ramses_rf_ui faking)."""
+
+import copy
+import inspect
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from custom_components.ramses_extras.features.ramses_rf_ui import (
+    faking,
+    websocket_commands,
+)
+from custom_components.ramses_extras.features.ramses_rf_ui import (
+    layout as layout_mod,
+)
+from custom_components.ramses_extras.features.ramses_rf_ui.zone_assign import (
+    ZoneAssignError,
+)
+
+CTL = "01:145038"
+CTL2 = "01:200000"
+ROOM = "03:123456"
+WATER = "07:123456"
+VALVE = "04:000001"
+THERMOSTAT = "34:000001"
+HALL = "sensor.hall"
+START = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+# Past require_admin and async_response, to the coroutines themselves.
+ws_faked_add = inspect.unwrap(websocket_commands.ws_faked_add)
+ws_faked_bind = inspect.unwrap(websocket_commands.ws_faked_bind)
+ws_faked_source = inspect.unwrap(websocket_commands.ws_faked_source)
+
+
+def _schema() -> dict[str, Any]:
+    """Return a schema with both faked sensors, in no zone yet."""
+    return {
+        "_owner": "me",
+        "main_tcs": CTL,
+        CTL: {
+            "stored_hotwater": {"hotwater_valve": "13:000001"},
+            "zones": {
+                # A valve that stands in as the sensor, and a real sensor.
+                "00": {"sensor": VALVE, "actuators": [VALVE]},
+                "01": {"sensor": THERMOSTAT, "actuators": []},
+            },
+        },
+        ROOM: {"_class": "THM", "_faked": True, "_owner": "me"},
+        WATER: {"_class": "DHW", "_faked": True, "_owner": "me"},
+        "orphans_heat": [ROOM, WATER],
+    }
+
+
+def _placed() -> dict[str, Any]:
+    """Return the schema with both faked sensors where they were bound."""
+    schema = faking.place_sensor(_schema(), ROOM, f"{CTL}_00")
+    return faking.place_sensor(schema, WATER, f"{CTL}_HW")
+
+
+# ---- The schema -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "device_class", "name", "trait"),
+    [("room", "THM", " Hall ", {"_name": "Hall"}), ("dhw", "DHW", "  ", {})],
+)
+def test_add_sensor(
+    kind: str, device_class: str, name: str, trait: dict[str, str]
+) -> None:
+    # Arrange
+    schema = {"_owner": "me", "orphans_heat": [VALVE]}
+    before = copy.deepcopy(schema)
+
+    # Act
+    new = faking.add_sensor(schema, ROOM, kind, name)
+
+    # Assert
+    assert new[ROOM] == {
+        "_class": device_class,
+        "_faked": True,
+        "_owner": "me",
+        **trait,
+    }
+    assert new["orphans_heat"] == [VALVE, ROOM]
+    assert schema == before
+
+
+def test_new_device_id_is_not_one_in_use() -> None:
+    # Arrange: one in a zone of the schema only, one only seen on the air
+    schema = {CTL: {"zones": {"00": {"sensor": "03:002000"}}}}
+    numbers = [2000, 3000, 4000]
+
+    # Act
+    with patch.object(faking.random, "randint", side_effect=numbers):
+        dev_id = faking.new_device_id("room", schema, ["03:003000"])
+
+    # Assert
+    assert dev_id == "03:004000"
+
+
+@pytest.mark.parametrize(
+    ("traits", "kind"),
+    [
+        ({"_class": "THM", "_faked": True}, "room"),
+        ({"_class": "dts", "_faked": True}, "room"),
+        ({"_class": "DHW", "_faked": True}, "dhw"),
+        ({"_class": "THM"}, None),
+        ({"_class": "THM", "_faked": False}, None),
+        # Faked, but no temperature sensor: a remote, a radiator valve.
+        ({"_class": "REM", "_faked": True}, None),
+        ({"_class": "TRV", "_faked": True}, None),
+        (None, None),
+    ],
+)
+def test_sensor_kind(traits: Any, kind: str | None) -> None:
+    assert faking.sensor_kind({ROOM: traits}, ROOM) == kind
+
+
+def test_place_sensor_takes_the_place_of_a_stand_in_valve() -> None:
+    # Arrange
+    schema = _schema()
+    before = copy.deepcopy(schema)
+
+    # Act
+    new = faking.place_sensor(schema, ROOM, f"{CTL}_00")
+
+    # Assert: the valve stays an actuator, and the device stays faked
+    assert new[CTL]["zones"]["00"]["sensor"] == ROOM
+    assert new[CTL]["zones"]["00"]["actuators"] == [VALVE]
+    assert new[ROOM] == schema[ROOM]
+    assert new["orphans_heat"] == [WATER]
+    assert faking.placed_in(new, ROOM) == f"{CTL}_00"
+    assert faking.placed_in(schema, ROOM) is None
+    assert schema == before
+
+
+def test_place_sensor_under_the_hot_water() -> None:
+    # Arrange: it was under the hot water of another controller
+    schema = _schema()
+    schema[CTL2] = {"stored_hotwater": {"sensor": WATER}}
+
+    # Act
+    new = faking.place_sensor(schema, WATER, f"{CTL}_HW")
+
+    # Assert
+    assert new[CTL]["stored_hotwater"] == {
+        "hotwater_valve": "13:000001",
+        "sensor": WATER,
+    }
+    assert new[CTL2]["stored_hotwater"] == {}
+    assert new["orphans_heat"] == [ROOM]
+    assert faking.placed_in(new, WATER) == f"{CTL}_HW"
+
+
+@pytest.mark.parametrize(
+    ("dev_id", "zone_id", "code"),
+    [
+        (ROOM, f"{CTL}_01", "sensor_taken"),
+        (ROOM, f"{CTL}_HW", "invalid_zone"),
+        (WATER, f"{CTL}_00", "invalid_zone"),
+        (WATER, f"{CTL2}_HW", "unknown_controller"),
+        (THERMOSTAT, f"{CTL}_00", "not_faked"),
+        (ROOM, "nonsense", "unknown_controller"),
+    ],
+)
+def test_place_sensor_refused(dev_id: str, zone_id: str, code: str) -> None:
+    with pytest.raises(ZoneAssignError) as err:
+        faking.place_sensor(_schema(), dev_id, zone_id)
+    assert err.value.code == code
+
+
+def test_place_sensor_not_over_a_real_hot_water_sensor() -> None:
+    # Arrange
+    schema = _schema()
+    schema[CTL]["stored_hotwater"]["sensor"] = "07:000001"
+
+    # Act / Assert
+    with pytest.raises(ZoneAssignError) as err:
+        faking.place_sensor(schema, WATER, f"{CTL}_HW")
+    assert err.value.code == "sensor_taken"
+
+
+# ---- The temperatures -------------------------------------------------
+
+
+def _state(value: str, unit: str | None = "°C") -> SimpleNamespace:
+    return SimpleNamespace(state=value, attributes={"unit_of_measurement": unit})
+
+
+class _House:
+    """A Home Assistant with ramses_cc loaded, and a clock to move."""
+
+    def __init__(self, schema: dict[str, Any]) -> None:
+        self.now = START
+        self.states: dict[str, Any] = {HALL: _state("20.0")}
+        self.entry = SimpleNamespace(options={"schema": schema})
+        self.coordinator = MagicMock(zones=[], devices=[], removed_devices=set())
+        self.coordinator.entry = self.entry
+        self.coordinator.entities = {
+            f"{dev}-temperature": SimpleNamespace(
+                entity_id=f"sensor.{dev.replace(':', '_')}_temperature"
+            )
+            for dev in (ROOM, WATER)
+        }
+        self.coordinator.discovery_manager.get_devices.return_value = []
+        self.coordinator.discovery_manager.metadata = {}
+        self.loaded = [SimpleNamespace(runtime_data=self.coordinator)]
+        self.hass = MagicMock(data={})
+        self.hass.states.get = lambda entity_id: self.states.get(entity_id)
+        self.hass.services.async_call = AsyncMock()
+        self.hass.config_entries.async_loaded_entries = lambda _: self.loaded
+        self.hass.config_entries.async_update_entry = self._update_entry
+        self.store = MagicMock(
+            async_load=AsyncMock(return_value=None), async_save=AsyncMock()
+        )
+
+    def _update_entry(self, entry: Any, *, options: dict[str, Any]) -> None:
+        entry.options = options
+
+    @property
+    def schema(self) -> dict[str, Any]:
+        return self.entry.options["schema"]
+
+    def feed(self, sources: dict[str, str]) -> faking.FakedSensorFeed:
+        with patch.object(faking, "Store", return_value=self.store):
+            feed = faking.FakedSensorFeed(self.hass)
+        feed.sources = sources
+        self.hass.data[faking.DATA_KEY] = feed
+        return feed
+
+    async def check(self, feed: faking.FakedSensorFeed, minutes: float = 1) -> list:
+        """Move the clock, check, and return the calls it made."""
+        self.now += timedelta(minutes=minutes)
+        self.hass.services.async_call.reset_mock()
+        with patch.object(faking.dt_util, "utcnow", side_effect=lambda: self.now):
+            await feed.async_check(self.now)
+        return self.calls()
+
+    def calls(self) -> list[tuple[str, Any, Any]]:
+        """Return the ramses_cc actions called: name, who for, and what."""
+        found = []
+        for call in self.hass.services.async_call.await_args_list:
+            domain, action, data = call.args
+            assert domain == "ramses_cc"
+            assert call.kwargs["blocking"] is True
+            found.append((action, data.get("entity_id"), data.get("temperature")))
+        return found
+
+
+ROOM_ENTITY = "sensor.03_123456_temperature"
+WATER_ENTITY = "sensor.07_123456_temperature"
+
+
+@pytest.mark.parametrize(
+    ("state", "value"),
+    [(_state("20.456"), 20.46), (_state("68", "°F"), 20.0), (_state("-3"), -3.0)],
+)
+def test_read_source(state: Any, value: float) -> None:
+    hass = MagicMock()
+    hass.states.get.return_value = state
+    assert faking.read_source(hass, HALL) == value
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        None,
+        _state("unavailable"),
+        _state("unknown"),
+        _state("nan"),
+        _state("55", "%"),
+        _state("20", None),
+    ],
+)
+def test_read_source_without_a_temperature(state: Any) -> None:
+    hass = MagicMock()
+    hass.states.get.return_value = state
+    with pytest.raises(faking.SourceError, match=HALL):
+        faking.read_source(hass, HALL)
+
+
+async def test_feed_sends_changes_and_repeats() -> None:
+    # Arrange
+    house = _House(_placed())
+    feed = house.feed({ROOM: HALL})
+
+    # Act / Assert: the first one, then nothing while it is the same
+    assert await house.check(feed) == [("put_room_temp", ROOM_ENTITY, 20.0)]
+    assert await house.check(feed) == []
+    # a change of 0.1 is sent, a smaller one is not
+    house.states[HALL] = _state("20.1")
+    assert await house.check(feed) == [("put_room_temp", ROOM_ENTITY, 20.1)]
+    house.states[HALL] = _state("20.05")
+    assert await house.check(feed, 13) == []
+    # and 15 minutes after the last one it is repeated
+    assert await house.check(feed, 2) == [("put_room_temp", ROOM_ENTITY, 20.05)]
+
+
+async def test_feed_hot_water_uses_its_own_action() -> None:
+    house = _House(_placed())
+    house.states[HALL] = _state("55.5")
+    feed = house.feed({WATER: HALL})
+    assert await house.check(feed) == [("put_dhw_temp", WATER_ENTITY, 55.5)]
+
+
+async def test_feed_sends_nothing_before_it_is_bound() -> None:
+    # Arrange: in no zone, and one that is not faked (any more)
+    schema = _schema()
+    del schema[WATER]["_faked"]
+    house = _House(schema)
+    feed = house.feed({ROOM: HALL, WATER: HALL, "03:999999": HALL})
+
+    # Act / Assert
+    assert await house.check(feed) == []
+    # Bound: sent at the next check
+    house.entry.options = {"schema": _placed()}
+    calls = await house.check(feed)
+    assert ("put_room_temp", ROOM_ENTITY, 20.0) in calls
+
+
+async def test_feed_stops_while_the_source_is_unavailable() -> None:
+    # Arrange
+    house = _House(_placed())
+    feed = house.feed({ROOM: HALL})
+    await house.check(feed)
+
+    # Act / Assert: the last temperature is not repeated
+    house.states[HALL] = _state("unavailable")
+    assert await house.check(feed, 20) == []
+    status = feed.status(house.schema)[ROOM]
+    assert status["problem"] == f"{HALL} is unavailable."
+    assert (status["value"], status["zone"]) == (20.0, f"{CTL}_00")
+    # and it goes on by itself
+    house.states[HALL] = _state("20.0")
+    assert await house.check(feed) == [("put_room_temp", ROOM_ENTITY, 20.0)]
+    status = feed.status(house.schema)[ROOM]
+    assert status == {
+        "kind": "room",
+        "zone": f"{CTL}_00",
+        "source": HALL,
+        "value": 20.0,
+        "sent_at": house.now.isoformat(),
+        "problem": None,
+    }
+
+
+async def test_feed_problem_of_one_sensor_does_not_stop_the_others() -> None:
+    # Arrange: ramses_cc refuses the first one
+    house = _House(_placed())
+    feed = house.feed({ROOM: HALL, WATER: HALL})
+    house.hass.services.async_call.side_effect = [RuntimeError("no radio"), None]
+
+    # Act
+    calls = await house.check(feed)
+
+    # Assert: tried again at the next check, as it was not sent
+    assert [c[0] for c in calls] == ["put_room_temp", "put_dhw_temp"]
+    status = feed.status(house.schema)
+    assert status[ROOM]["problem"] == "no radio"
+    assert status[ROOM]["sent_at"] is None
+    assert status[WATER]["problem"] is None
+    house.hass.services.async_call.side_effect = None
+    assert [c[0] for c in await house.check(feed)] == ["put_room_temp"]
+    assert feed.status(house.schema)[ROOM]["problem"] is None
+
+
+async def test_feed_does_not_send_what_ramses_cc_refuses() -> None:
+    # Arrange: out of the range of the action; no entity to send it with
+    house = _House(_placed())
+    house.states[HALL] = _state("-5")
+    feed = house.feed({WATER: HALL, ROOM: HALL})
+    del house.coordinator.entities[f"{ROOM}-temperature"]
+
+    # Act / Assert
+    assert await house.check(feed) == []
+    status = feed.status(house.schema)
+    assert "out of range" in status[WATER]["problem"]
+    assert "no temperature entity" in status[ROOM]["problem"]
+
+
+async def test_feed_waits_while_ramses_cc_reloads_or_a_send_is_running() -> None:
+    # Arrange
+    house = _House(_placed())
+    feed = house.feed({ROOM: HALL})
+    loaded, house.loaded = house.loaded, []
+
+    # Act / Assert
+    assert await house.check(feed) == []
+    house.loaded = loaded
+
+    async def check_again(*_: Any, **__: Any) -> None:
+        await feed.async_check()
+
+    house.hass.services.async_call.side_effect = check_again
+    assert len(await house.check(feed)) == 1
+
+
+async def test_feed_loads_and_saves_its_sources() -> None:
+    # Arrange: an entry without a sensor is left out
+    house = _House(_placed())
+    saved = {"sources": {ROOM: HALL, WATER: None}}
+    house.store.async_load.return_value = saved
+    feed = house.feed({})
+    house.hass.data.clear()
+    stop = MagicMock(return_value="truthy")
+
+    # Act
+    with patch.object(faking, "async_track_time_interval", return_value=stop) as track:
+        await feed.async_start()
+
+    # Assert: running once a minute, with what was saved
+    assert faking.get_feed(house.hass) is feed
+    assert track.call_args.args == (house.hass, feed.async_check, timedelta(minutes=1))
+    assert feed.sources == {ROOM: HALL}
+    # A new source is saved and sent at once; without one nothing is
+    await feed.async_set_source(ROOM, "sensor.attic")
+    assert house.store.async_save.await_args.args == (
+        {"sources": {ROOM: "sensor.attic"}},
+    )
+    assert feed.status(house.schema)[ROOM]["problem"] == "sensor.attic does not exist."
+    await feed.async_set_source(ROOM, HALL)
+    assert house.calls() == [("put_room_temp", ROOM_ENTITY, 20.0)]
+    await feed.async_set_source(ROOM, None)
+    assert house.store.async_save.await_args.args == ({"sources": {}},)
+    # Stopped; Home Assistant wants None from an unload
+    assert feed.async_stop() is None
+    stop.assert_called_once_with()
+    assert faking.get_feed(house.hass) is None
+
+
+# ---- The websocket commands ------------------------------------------
+
+
+class _Connection:
+    def __init__(self) -> None:
+        self.user = SimpleNamespace(is_admin=True)
+        self.errors: list[tuple[str, str]] = []
+        self.results: list[Any] = []
+
+    def context(self, _msg: Any) -> str:
+        return "the user"
+
+    def send_error(self, _id: int, code: str, message: str) -> None:
+        self.errors.append((code, message))
+
+    def send_result(self, _id: int, payload: Any = None) -> None:
+        self.results.append(payload)
+
+
+def _with_layout(house: _House) -> None:
+    """Give the house the saved layout, as when the feature is running."""
+    with patch.object(layout_mod, "Store", return_value=house.store):
+        house.hass.data[layout_mod.DATA_KEY] = layout_mod.PanelLayout(house.hass)
+
+
+async def test_ws_faked_add() -> None:
+    # Arrange
+    house = _House({"_owner": "me", CTL: {"zones": {"00": {}}}})
+    house.coordinator.devices = [SimpleNamespace(id="03:002000")]
+    _with_layout(house)
+    feed = house.feed({})
+    conn = _Connection()
+    msg = {"id": 1, "kind": "room", "name": "Hall", "source": HALL}
+
+    # Act
+    with patch.object(faking.random, "randint", side_effect=[2000, 3000]):
+        await ws_faked_add(house.hass, conn, msg)
+
+    # Assert: in the schema, in no zone, and nothing is sent yet
+    assert not conn.errors
+    (result,) = conn.results
+    assert result["device_id"] == "03:003000"
+    assert result["schema"] == house.schema
+    assert house.schema["03:003000"]["_faked"] is True
+    assert house.schema["03:003000"]["_name"] == "Hall"
+    assert house.schema["orphans_heat"] == ["03:003000"]
+    assert feed.sources == {"03:003000": HALL}
+    assert house.calls() == []
+
+
+async def test_ws_faked_bind() -> None:
+    # Arrange: ramses_cc saves something else while it waits
+    house = _House(_schema())
+    _with_layout(house)
+    conn = _Connection()
+
+    async def answer(*_: Any, **__: Any) -> None:
+        schema = copy.deepcopy(house.schema)
+        schema[CTL]["zones"]["02"] = {}
+        house.entry.options = {"schema": schema}
+
+    house.hass.services.async_call.side_effect = answer
+
+    # Act
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
+
+    # Assert: ramses_cc binds, then the sensor is in the zone
+    house.hass.services.async_call.assert_awaited_once_with(
+        "ramses_cc",
+        "bind_device",
+        {"device_id": ROOM, "offer": {"30C9": "00"}},
+        blocking=True,
+        context="the user",
+    )
+    assert not conn.errors
+    assert faking.placed_in(house.schema, ROOM) == f"{CTL}_00"
+    assert "02" in house.schema[CTL]["zones"]
+
+
+async def test_ws_faked_bind_hot_water_again() -> None:
+    # Arrange: it is in its place already
+    house = _House(_placed())
+    before = house.entry.options
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": WATER, "zone_id": f"{CTL}_HW"}
+    )
+
+    # Assert: bound, and no write, so no reload
+    data = house.hass.services.async_call.await_args.args[2]
+    assert data == {"device_id": WATER, "offer": {"1260": "00"}}
+    assert conn.results == [{"schema": before["schema"]}]
+    assert house.entry.options is before
+
+
+async def test_ws_faked_bind_without_an_answer_changes_nothing() -> None:
+    # Arrange
+    house = _House(_schema())
+    before = house.entry.options
+    _with_layout(house)
+    conn = _Connection()
+    house.hass.services.async_call.side_effect = RuntimeError("Timed out")
+
+    # Act
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "zone_id": f"{CTL}_00"}
+    )
+
+    # Assert
+    assert conn.errors == [("bind_failed", "Timed out")]
+    assert not conn.results
+    assert house.entry.options is before
+
+
+@pytest.mark.parametrize(
+    ("dev_id", "zone_id", "code"),
+    [
+        (ROOM, f"{CTL}_01", "sensor_taken"),
+        (THERMOSTAT, f"{CTL}_00", "not_faked"),
+        (WATER, f"{CTL2}_HW", "not_found"),
+    ],
+)
+async def test_ws_faked_bind_refused_before_anything_is_sent(
+    dev_id: str, zone_id: str, code: str
+) -> None:
+    # Arrange
+    house = _House(_schema())
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    await ws_faked_bind(
+        house.hass, conn, {"id": 1, "device_id": dev_id, "zone_id": zone_id}
+    )
+
+    # Assert
+    assert [c for c, _ in conn.errors] == [code]
+    house.hass.services.async_call.assert_not_awaited()
+
+
+async def test_ws_faked_source() -> None:
+    # Arrange
+    house = _House(_placed())
+    _with_layout(house)
+    feed = house.feed({})
+    conn = _Connection()
+
+    # Act
+    await ws_faked_source(
+        house.hass, conn, {"id": 1, "device_id": ROOM, "source": HALL}
+    )
+
+    # Assert: sent at once, without a change of the schema
+    assert not conn.errors
+    assert conn.results[0]["feed"]["value"] == 20.0
+    assert house.calls() == [("put_room_temp", ROOM_ENTITY, 20.0)]
+    assert house.schema == _placed()
+    # None also for a sensor that is gone from the schema
+    house.entry.options = {"schema": {}}
+    await ws_faked_source(
+        house.hass, conn, {"id": 2, "device_id": ROOM, "source": None}
+    )
+    assert conn.results[1] == {"feed": None}
+    assert feed.sources == {}
+
+
+@pytest.mark.parametrize(
+    ("dev_id", "source", "code"),
+    [
+        # Itself, another faked sensor, and not a sensor.
+        (ROOM, ROOM_ENTITY, "invalid_source"),
+        (ROOM, WATER_ENTITY, "invalid_source"),
+        (ROOM, "climate.hall", "invalid_source"),
+        (THERMOSTAT, HALL, "not_found"),
+    ],
+)
+async def test_ws_faked_source_refused(dev_id: str, source: str, code: str) -> None:
+    # Arrange
+    house = _House(_placed())
+    _with_layout(house)
+    feed = house.feed({})
+    conn = _Connection()
+
+    # Act
+    await ws_faked_source(
+        house.hass, conn, {"id": 1, "device_id": dev_id, "source": source}
+    )
+
+    # Assert
+    assert [c for c, _ in conn.errors] == [code]
+    assert feed.sources == {}
+
+
+def test_ws_systems_tree_marks_the_faked_sensors() -> None:
+    # Arrange: a room sensor in its zone, the hot water one not bound
+    schema = faking.place_sensor(_schema(), ROOM, f"{CTL}_00")
+    house = _House(schema)
+    _with_layout(house)
+    house.feed({ROOM: HALL})
+    conn = _Connection()
+
+    # Act
+    websocket_commands.ws_systems_tree(house.hass, conn, {"id": 1})
+
+    # Assert
+    (tree,) = conn.results
+    zones = tree["systems"][0]["zones"]
+    room, valve = zones[0]["devices"]
+    assert (room["id"], room["faked"]) == (ROOM, True)
+    assert room["feed"]["source"] == HALL
+    assert room["feed"]["zone"] == f"{CTL}_00"
+    assert (valve["faked"], valve["feed"]) == (False, None)
+    (water,) = [d for d in tree["other_devices"] if d["id"] == WATER]
+    assert (water["faked"], water["feed"]["zone"]) == (True, None)
+
+
+def test_ws_systems_tree_without_the_devices_that_were_removed() -> None:
+    # Arrange: ramses_rf still has all three; one is back in the schema
+    house = _House({CTL: {"zones": {}}, "03:000002": {"_class": "THM"}})
+    house.coordinator.devices = [
+        SimpleNamespace(id=f"03:00000{n}", _SLUG="THM") for n in (1, 2, 3)
+    ]
+    house.coordinator.removed_devices = {"03:000001", "03:000002"}
+    _with_layout(house)
+    conn = _Connection()
+
+    # Act
+    websocket_commands.ws_systems_tree(house.hass, conn, {"id": 1})
+
+    # Assert
+    others = [d["id"] for d in conn.results[0]["other_devices"]]
+    assert others == ["03:000002", "03:000003"]
+
+
+def test_ws_discovery_devices_faked_as_in_the_schema() -> None:
+    # Arrange: the scan does not know which devices are faked
+    house = _House(_schema())
+    _with_layout(house)
+    entries = []
+    for dev_id, faked in ((ROOM, False), (VALVE, False), ("37:000001", True)):
+        entry = MagicMock()
+        entry.to_dict.return_value = {
+            "device_id": dev_id,
+            "status": "accepted",
+            "faked": faked,
+        }
+        entries.append(entry)
+    house.coordinator.discovery_manager.get_devices.return_value = entries
+    conn = _Connection()
+
+    # Act
+    websocket_commands.ws_discovery_devices(house.hass, conn, {"id": 1})
+
+    # Assert
+    faked_ids = [d["device_id"] for d in conn.results[0]["devices"] if d["faked"]]
+    assert faked_ids == [ROOM, "37:000001"]
