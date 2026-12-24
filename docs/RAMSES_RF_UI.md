@@ -624,6 +624,9 @@ devices and are not listed.
 | new            | **Accept**: add it to the schema. **Discard**: ignore it (after a confirmation).                                                                         |
 | accepted, lost | **Disable** / **Enable**: stop or start using it, it stays in the schema. **Remove**: take it out of the schema (after a confirmation).           |
 
+**Accept** and **Discard** are next to the status, the other buttons at the end of
+the row.
+
 These call the `ramses_cc` services, as its _Review discovered devices_ does. An
 accepted device that `ramses_cc` keeps no record of, such as a faked sensor, only
 has **Remove**.
