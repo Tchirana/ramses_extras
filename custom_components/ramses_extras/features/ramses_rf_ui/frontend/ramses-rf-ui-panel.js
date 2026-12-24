@@ -179,6 +179,8 @@ const actionsFor = (d) => {
       return ["accept", "discard"];
     case "accepted":
     case "lost":
+      // ramses_cc can only disable a device it keeps a record of.
+      if (d.recorded === false) return ["remove"];
       return [d.enabled ? "disable" : "enable", "remove"];
     default:
       return [];
