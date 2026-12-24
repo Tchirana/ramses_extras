@@ -296,8 +296,8 @@ The panel, **RAMSES RF UI** in the sidebar, has four tabs:
   - **Faked sensors**: **Add faked sensor** on a controller adds a virtual
     room sensor (`THM`) or hot water sensor (`DHW`) that takes its
     temperature from a Home Assistant sensor. **Bind** binds it to the
-    controller (which must be waiting for a sensor) and then puts it in its
-    zone. Its temperature is sent when it changes and at least every 15
+    controller that is waiting for a sensor, and puts it in the zone that
+    controller answered for. Its temperature is sent when it changes and at least every 15
     minutes, and not while the Home Assistant sensor is unavailable. The
     device has a **faked** mark: blue while it sends, orange while it does
     not. Binding, sending and removing are the `ramses_cc` actions

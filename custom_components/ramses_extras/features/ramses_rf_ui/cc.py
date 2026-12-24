@@ -103,6 +103,7 @@ class CcCoordinator(Protocol):
     entities: Mapping[str, Any]
     discovery_manager: CcDiscoveryManager | None
     removed_devices: set[str]
+    client: Any
 
     @property
     def active_hgi_id(self) -> str | None:

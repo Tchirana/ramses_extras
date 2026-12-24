@@ -448,10 +448,14 @@ be able to send as another device: an evofw3 type can, a Honeywell HGI80 cannot.
    reloads.
 2. The controller does not know the sensor yet. On the controller, start binding
    the sensor **of the same zone** (in its installer menu), then click **Bind**.
-   The controller decides which zone it binds, so pick the same one here.
-3. When the controller answers, the sensor is put in the zone and `ramses_cc`
-   reloads once more. When it does not answer, nothing changes: start binding
-   on the controller again and click **Bind** again.
+3. The request is not sent to one controller: every controller in range hears it,
+   and the one that is binding answers, for the zone it is binding. The panel reads
+   both from the answer, puts the sensor **there**, and tells you when that is not
+   what you picked. `ramses_cc` reloads once more. Without an answer nothing
+   changes: start binding on the controller again and click **Bind** again.
+4. **Check that the controller shows the sensor as bound.** The panel knows that
+   the controller answered, not that it finished: only the controller shows that.
+   If it does not, click the **faked** mark and bind again.
 
 You can close the dialog in between: the sensor waits under _Other devices_, with
 a **Bind** button.

@@ -7,7 +7,7 @@ water sensor) did.  ramses_cc does all of that.  This only
 - writes a new one in the system schema (``_class`` and ``_faked``), as
   ramses_cc has an action to create a faked remote, but not a sensor;
 - binds it with the ramses_cc action ``bind_device``, and then puts it in
-  the zone it was bound to, or under the hot water;
+  the zone the controller answered for, or under its hot water;
 - repeats the temperature of a Home Assistant sensor with the ramses_cc
   actions ``put_room_temp`` and ``put_dhw_temp``.
 
@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -61,6 +61,7 @@ SZ_SOURCES: Final = "sources"
 SZ_FAKED: Final = "_faked"
 
 ACTION_BIND: Final = "bind_device"
+CODE_BIND: Final = "1FC9"
 # What follows the controller in the id of its hot water.
 DHW_INDEX: Final = "HW"
 
@@ -85,7 +86,10 @@ class FakedKind:
 
     :param device_class: The ``_class`` of a new one.
     :param prefix: The device type a new id starts with.
-    :param offer: The code it offers the controller when binding.
+    :param offer: The codes it offers the controllers when binding: those
+        of a real thermostat (DTS92, T87RF) or hot water sensor (CS92).
+    :param confirm: The code it confirms the controller's answer with, as
+        they do.  Without one ramses_rf confirms with a single byte.
     :param action: The ramses_cc action that sends its temperature.
     :param lowest: The lowest temperature that action accepts.
     :param highest: The highest temperature that action accepts.
@@ -93,15 +97,18 @@ class FakedKind:
 
     device_class: str
     prefix: str
-    offer: str
+    offer: tuple[str, ...]
+    confirm: str
     action: str
     lowest: float
     highest: float
 
 
 KINDS: Final[dict[str, FakedKind]] = {
-    KIND_ROOM: FakedKind("THM", "03", "30C9", "put_room_temp", -20, 60),
-    KIND_DHW: FakedKind("DHW", "07", "1260", "put_dhw_temp", 0, 99),
+    KIND_ROOM: FakedKind(
+        "THM", "03", ("2309", "30C9", "0008"), "2309", "put_room_temp", -20, 60
+    ),
+    KIND_DHW: FakedKind("DHW", "07", ("1260",), "1260", "put_dhw_temp", 0, 99),
 }
 
 
@@ -247,29 +254,73 @@ def place_sensor(
     return new
 
 
-async def async_bind(hass: HomeAssistant, kind: str, dev_id: str, context: Any) -> None:
+class BindError(RuntimeError):
+    """The faked sensor was not bound; the text says why."""
+
+
+async def async_bind(
+    hass: HomeAssistant,
+    coordinator: CcCoordinator,
+    kind: str,
+    dev_id: str,
+    context: Any,
+) -> str:
     """Bind a faked sensor to a controller that is in binding mode.
 
-    Waits for the answer of the controller; the ramses_cc action raises
-    when there is none.
+    The request is not for one controller: the one in binding mode
+    answers it, for the zone it is binding.  ramses_cc waits for that
+    answer and raises when there is none, but does not tell whose it was,
+    so that is read from the packet.
+
+    That the controller accepts the confirmation it gets last cannot be
+    known here: only the controller shows that.
 
     :param hass: Home Assistant instance.
     :type hass: HomeAssistant
+    :param coordinator: The coordinator of the loaded ramses_cc entry.
+    :type coordinator: CcCoordinator
     :param kind: A key of ``KINDS``.
     :type kind: str
     :param dev_id: The faked sensor.
     :type dev_id: str
     :param context: The Home Assistant context of the user who asked.
     :type context: Any
-    :rtype: None
+    :returns: The place in the answer: ``<controller>_<zone index>``, or
+        ``<controller>_HW`` for its hot water.
+    :rtype: str
+    :raises BindError: When it is not known who answered.
     """
-    await hass.services.async_call(
-        CC_DOMAIN,
-        ACTION_BIND,
-        {"device_id": dev_id, "offer": {KINDS[kind].offer: "00"}},
-        blocking=True,
-        context=context,
-    )
+    answers: list[str] = []
+
+    @callback
+    def on_packet(packet: Any) -> None:
+        if (
+            packet.code == CODE_BIND
+            and packet.verb.strip() == "W"
+            and packet.addr2 == dev_id
+        ):
+            index = DHW_INDEX if kind == KIND_DHW else packet.raw_payload[:2]
+            answers.append(f"{packet.addr1}_{index}")
+
+    stop = coordinator.client.add_msg_handler(on_packet)
+    try:
+        await hass.services.async_call(
+            CC_DOMAIN,
+            ACTION_BIND,
+            {
+                "device_id": dev_id,
+                "offer": dict.fromkeys(KINDS[kind].offer, "00"),
+                "confirm": {KINDS[kind].confirm: "00"},
+            },
+            blocking=True,
+            context=context,
+        )
+    finally:
+        stop()
+    if not answers:
+        raise BindError("It is not known which controller answered. Bind it again.")
+    # ramses_rf goes on with the first one too.
+    return answers[0]
 
 
 class SourceError(ValueError):
