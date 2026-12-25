@@ -904,6 +904,13 @@ class RamsesRfUiPanel extends HTMLElement {
     this._onKey = (e) => {
       if (e.key === "Escape") this._closeDialog();
     };
+    // The browser tab is hidden, or shown again.
+    this._onSeen = () => {
+      if (document.hidden) this._lights.stop();
+      if (this._unseen) return;
+      this._loadAnew();
+      this._refresh();
+    };
   }
 
   /**
@@ -923,10 +930,13 @@ class RamsesRfUiPanel extends HTMLElement {
 
   /** Another tab: without the dialog and the errors of the one before. */
   _showTab(tab) {
+    const before = this._tab;
     this._tab = tab;
     this._noDialog();
     this._error = null;
     this._treeNote = null;
+    // Nothing was loaded meanwhile.
+    if (before === "settings") this._loadAnew();
   }
 
   /** Back or Forward between two tab entries of this panel. */
@@ -973,7 +983,7 @@ class RamsesRfUiPanel extends HTMLElement {
    */
   _refresh() {
     // An open settings form is never redrawn.
-    if (this._tab === "settings" || this._gone) return;
+    if (this._unseen || this._gone) return;
     if (this._inUse()) this._queueRefresh();
     else this._render(true);
   }
@@ -1011,16 +1021,36 @@ class RamsesRfUiPanel extends HTMLElement {
     history.replaceState({ ...history.state, [TAB_STATE]: this._tab }, "");
     window.addEventListener("popstate", this._onPop);
     window.addEventListener("keydown", this._onKey);
+    document.addEventListener("visibilitychange", this._onSeen);
     this._gone = false;
     this._render();
     this._startTimer();
-    if (this._hass) this._load();
+    if (this._hass) this._loadAnew();
   }
 
   /** Refresh by itself, as often as chosen. */
   _startTimer() {
     clearInterval(this._timer);
-    this._timer = setInterval(() => this._load(), this._refreshEvery * 1000);
+    this._timer = setInterval(() => this._poll(), this._refreshEvery * 1000);
+  }
+
+  /**
+   * Whether new data would not be seen: in a hidden browser tab, and on the
+   * Settings tab, which shows none of it.
+   */
+  get _unseen() {
+    return document.hidden || this._tab === "settings";
+  }
+
+  /** Load by itself: only when that is seen. */
+  _poll() {
+    if (!this._unseen) this._load();
+  }
+
+  /** Load after a pause: RAMSES RF gets its time to reload from now on. */
+  _loadAnew() {
+    this._wait = new ReloadWait();
+    this._load();
   }
 
   disconnectedCallback() {
@@ -1031,12 +1061,15 @@ class RamsesRfUiPanel extends HTMLElement {
     this._lights.stop();
     window.removeEventListener("popstate", this._onPop);
     window.removeEventListener("keydown", this._onKey);
+    document.removeEventListener("visibilitychange", this._onSeen);
     this._settings.close();
   }
 
   async _load() {
     if (!this._hass || this._loading || this._gone) return;
     this._loading = true;
+    // The next one by itself: that long after this one.
+    this._startTimer();
     this._turn.start(this.shadowRoot);
     // Home needs only the tree: draw it as soon as it is here.
     const learned = this._learned;
@@ -1081,7 +1114,7 @@ class RamsesRfUiPanel extends HTMLElement {
       // RAMSES RF is reloading: ask again soon.
       clearTimeout(this._retry);
       if (this._wait.waiting && !this._gone)
-        this._retry = setTimeout(() => this._load(), RELOAD_RETRY_MS);
+        this._retry = setTimeout(() => this._poll(), RELOAD_RETRY_MS);
       this._refresh();
     }
   }
@@ -1185,7 +1218,7 @@ class RamsesRfUiPanel extends HTMLElement {
         this._noDialog();
       }
       for (const wait of [3000, 10000, 30000]) {
-        setTimeout(() => this._load(), wait);
+        setTimeout(() => this._poll(), wait);
       }
     } catch (err) {
       const text = errorText(err);
