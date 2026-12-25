@@ -989,6 +989,18 @@ const climateSelect = (hass, c, kind) => {
 };
 
 /**
+ * Note when a list is opened, so the view is not drawn while it is open.
+ * A list closed without a choice stays focused, so opening it again gives
+ * no new focus: every way to open it counts.
+ */
+export const noteOpening = (sel) =>
+  ["focus", "pointerdown", "keydown", "click"].forEach((type) =>
+    sel.addEventListener(type, () => {
+      sel.dataset.openedAt = String(Date.now());
+    }),
+  );
+
+/**
  * Wire the mode/preset selects of a rendered home view.
  *
  * @param {ParentNode} root The rendered home view.
@@ -998,13 +1010,7 @@ export const bindHomeControls = (root, getHass) => {
   root.querySelectorAll("select[data-climate]").forEach((sel) => {
     // Don't open the controller's more-info dialog under the select.
     sel.addEventListener("click", (e) => e.stopPropagation());
-    // A list closed without a choice stays focused, so opening it again
-    // gives no new focus: every way to open it counts.
-    ["focus", "pointerdown", "keydown", "click"].forEach((type) =>
-      sel.addEventListener(type, () => {
-        sel.dataset.openedAt = String(Date.now());
-      }),
-    );
+    noteOpening(sel);
     sel.addEventListener("change", async () => {
       // Done choosing: let the view update again.
       sel.blur();
@@ -1030,7 +1036,7 @@ export const bindHomeControls = (root, getHass) => {
   });
 };
 
-/** True while the user has a select of the home view open. */
+/** True while the user has a list open that notes its opening. */
 export const homeBusy = (root) => {
   const el = root?.activeElement;
   if (el?.tagName !== "SELECT") return false;
