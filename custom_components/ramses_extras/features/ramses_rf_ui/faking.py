@@ -16,14 +16,13 @@ in Home Assistant's storage
 (``.storage/ramses_extras_ramses_rf_ui_faked``).  So are the type, name
 and zone of each: a controller keeps a sensor that was bound when the
 schema is cleared, so :func:`restore_sensor` can put it back as it was,
-once the controller reports it.  To make it do so, the temperature is
-sent as that sensor ``CALL_TIMES`` times, once, when its zone is back.
-One that nothing reports for ``LOST_AFTER`` is lost.
+once the controller reports it.  When its zone is back for
+``MISSING_AFTER`` but nothing reported the sensor, the panel asks to power
+cycle the controller.  One that nothing reports for ``LOST_AFTER`` is lost.
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import math
@@ -40,10 +39,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
-from ramses_rf.address import Address
-from ramses_rf.commands.core import Command
 from ramses_rf.const import SZ_SENSOR, SZ_ZONES
-from ramses_rf.enums import Action
 
 from .accept_gate import SZ_DISABLED, SZ_OWNER, SZ_SKIPPED, root_owner
 from .cc import (
@@ -83,8 +79,8 @@ SZ_FAKED: Final = "_faked"
 # forgot it.  Neither is there for one that is in the schema.
 SZ_GONE: Final = "gone"
 SZ_FORGOTTEN: Final = "forgotten"
-# When its temperature was sent to make its controller report it.
-SZ_CALLED: Final = "called"
+# When the user power cycled its controller, to have it reported.
+SZ_CYCLED: Final = "cycled"
 
 ACTION_BIND: Final = "bind_device"
 CODE_BIND: Final = "1FC9"
@@ -103,9 +99,10 @@ FEED_REPEAT: Final = timedelta(minutes=15)
 # A smaller change waits for the repeat.
 FEED_CHANGE: Final = 0.1
 
-# For a sensor that is gone: its temperature this often, 10 seconds in all.
-CALL_TIMES: Final = 5
-CALL_GAP: Final = 2
+# Its zone is there this long without it: ask to power cycle the controller.
+# ramses_rf asks the controllers for their sensors 2 minutes after a start,
+# and not every controller answers.
+MISSING_AFTER: Final = timedelta(minutes=5)
 
 # Not reported for this long: lost.
 LOST_AFTER: Final = timedelta(days=30)
@@ -129,7 +126,6 @@ class FakedKind:
     :param confirm: The code it confirms the controller's answer with, as
         they do.  Without one ramses_rf confirms with a single byte.
     :param action: The ramses_cc action that sends its temperature.
-    :param intent: What ramses_rf calls that, to send it without a device.
     :param lowest: The lowest temperature that action accepts.
     :param highest: The highest temperature that action accepts.
     """
@@ -138,7 +134,6 @@ class FakedKind:
     offer: tuple[str, ...]
     confirm: str
     action: str
-    intent: Action
     lowest: float
     highest: float
 
@@ -157,7 +152,6 @@ KINDS: Final[dict[str, FakedKind]] = {
         ("2309", "30C9", "0008"),
         "2309",
         "put_room_temp",
-        Action.PUT_SENSOR_TEMP,
         -20,
         60,
     ),
@@ -166,7 +160,6 @@ KINDS: Final[dict[str, FakedKind]] = {
         ("1260",),
         "1260",
         "put_dhw_temp",
-        Action.PUT_DHW_TEMP,
         0,
         99,
     ),
@@ -515,8 +508,9 @@ class FakedSensorFeed:
         self._sent: dict[str, tuple[float, datetime]] = {}
         # Faked sensor -> why nothing is sent now.
         self._problems: dict[str, str] = {}
+        # Since when a zone is there without the faked sensor it had.
+        self._missing: dict[str, datetime] = {}
         self._busy = False
-        self._call: asyncio.Task[None] | None = None
         self._unsub: CALLBACK_TYPE | None = None
 
     async def async_start(self) -> None:
@@ -538,7 +532,7 @@ class FakedSensorFeed:
                     },
                     **{
                         key: str(known[key])
-                        for key in (SZ_GONE, SZ_FORGOTTEN, SZ_CALLED)
+                        for key in (SZ_GONE, SZ_FORGOTTEN, SZ_CYCLED)
                         if known.get(key)
                     },
                 }
@@ -559,9 +553,6 @@ class FakedSensorFeed:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
-        if self._call is not None:
-            self._call.cancel()
-            self._call = None
         self._hass.data.pop(DATA_KEY, None)
 
     async def async_set_source(self, dev_id: str, entity_id: str | None) -> None:
@@ -602,6 +593,26 @@ class FakedSensorFeed:
             self.sensors[dev_id] = {**self.sensors[dev_id], SZ_FORGOTTEN: now}
         await self._async_save()
 
+    async def async_power_cycled(
+        self, schema: Mapping[str, Any], controller_id: str
+    ) -> None:
+        """Do not ask to power cycle a controller any more: it was done.
+
+        Until a sensor that is missing now was reported, and is gone again.
+
+        :param schema: The ramses_cc system schema.
+        :type schema: Mapping[str, Any]
+        :param controller_id: The controller.
+        :type controller_id: str
+        :rtype: None
+        """
+        now = dt_util.utcnow().isoformat()
+        for was in self.restorable(schema):
+            if was["missing"] and was[SZ_ZONE].startswith(f"{controller_id}_"):
+                dev_id = was["id"]
+                self.sensors[dev_id] = {**self.sensors[dev_id], SZ_CYCLED: now}
+        await self._async_save()
+
     async def _async_save(self) -> None:
         """Save what must outlive a restart and a cleared schema."""
         await self._store.async_save(
@@ -629,11 +640,10 @@ class FakedSensorFeed:
             back = dev_id in listed and gone and now - gone >= RESTART
             if back or _is_heard(heard.get(dev_id), gone, forgotten):
                 known.pop(SZ_FORGOTTEN, None)
+            if dev_id in listed or _is_heard(heard.get(dev_id), gone):
+                known.pop(SZ_CYCLED, None)
             if dev_id not in listed:
                 known[SZ_GONE] = (gone or now).isoformat()
-            else:
-                # When it is gone again, it is called again.
-                known.pop(SZ_CALLED, None)
             kept[dev_id] = known
         found = {
             dev_id: {
@@ -690,94 +700,29 @@ class FakedSensorFeed:
             return
         self._busy = True
         try:
-            await self._async_remember(coordinator.entry.options.get(CONF_SCHEMA) or {})
+            schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
+            await self._async_remember(schema)
+            self._note_missing(coordinator, schema)
             for dev_id, source in list(self.sources.items()):
                 await self._async_send(coordinator, dev_id, source)
-            self._call_missing(coordinator)
         finally:
             self._busy = False
 
-    def _call_missing(self, coordinator: CcCoordinator) -> None:
-        """Start to send for the faked sensors that zones should have.
-
-        For each whose zone is in the schema while it is nowhere in it,
-        also not as a device that is not accepted yet.  In the background,
-        and once: the rest is up to ramses_rf.
-        """
-        if self._call is not None and not self._call.done():
-            return
-        schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
-        in_schema = str(schema)
+    def _note_missing(
+        self, coordinator: CcCoordinator, schema: Mapping[str, Any]
+    ) -> None:
+        """Keep since when zones are there without the faked sensor they had."""
+        now = dt_util.utcnow()
+        # Removed on purpose, with the ramses_cc action.
         removed = getattr(coordinator, "removed_devices", ())
-        missing = [
-            was["id"]
+        self._missing = {
+            was["id"]: self._missing.get(was["id"], now)
             for was in self.restorable(schema)
-            if not (was["seen"] or was["lost"])
-            and was["source"]
-            and was["id"] not in in_schema
+            if not was["seen"]
+            and was["id"] not in str(schema)
             and was["id"] not in removed
-            and SZ_CALLED not in self.sensors[was["id"]]
-            and has_zone(schema, was["zone"])
-        ]
-        if missing:
-            self._call = self._hass.async_create_background_task(
-                self._async_call(coordinator, missing),
-                "RAMSES RF UI: call for faked sensors",
-            )
-
-    async def _async_call(self, coordinator: CcCoordinator, missing: list[str]) -> None:
-        """Send the temperature of faked sensors that are not in the schema.
-
-        ramses_rf sends only for devices it is allowed to, so each is
-        allowed for as long as this takes.  It does not take what it sends
-        itself for a report of the sensor.
-        """
-        client = coordinator.client
-        for dev_id in missing:
-            if not (was := self.sensors.get(dev_id)):
-                continue
-            kind = KINDS[_kind_of_type(was[SZ_TYPE]) or KIND_ROOM]
-            try:
-                value = self._read(kind, self.sources[dev_id])
-                sensor = Address(dev_id)
-                command = Command(
-                    src=sensor,
-                    dst=sensor,
-                    action=kind.intent,
-                    data={"temperature": value},
-                )
-                client.engine.add_to_include(dev_id)
-                try:
-                    for count in range(CALL_TIMES):
-                        if count:
-                            await asyncio.sleep(CALL_GAP)
-                        await client.dispatcher.send(command)
-                finally:
-                    schema = coordinator.entry.options.get(CONF_SCHEMA) or {}
-                    if dev_id not in schema:
-                        client.engine.remove_from_include(dev_id)
-            # Whatever goes wrong: it is tried again at the next check.
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug("RAMSES RF UI: could not call as %s: %s", dev_id, err)
-                continue
-            _LOGGER.info(
-                "RAMSES RF UI: sent %s °C as %s, %s times, for its controller "
-                "to report it",
-                value,
-                dev_id,
-                CALL_TIMES,
-            )
-            if dev_id in self.sensors:
-                now = dt_util.utcnow().isoformat()
-                self.sensors[dev_id] = {**self.sensors[dev_id], SZ_CALLED: now}
-                await self._async_save()
-
-    def _read(self, kind: FakedKind, source: str) -> float:
-        """Return the temperature of a source, if ramses_cc accepts it."""
-        value = read_source(self._hass, source)
-        if not kind.lowest <= value <= kind.highest:
-            raise SourceError(f"{value} °C is out of range.")
-        return value
+            and has_zone(schema, was[SZ_ZONE])
+        }
 
     async def _async_send(
         self, coordinator: CcCoordinator, dev_id: str, source: str
@@ -789,7 +734,9 @@ class FakedSensorFeed:
         if kind is None or placed_in(schema, dev_id) is None:
             return
         try:
-            value = self._read(KINDS[kind], source)
+            value = read_source(self._hass, source)
+            if not KINDS[kind].lowest <= value <= KINDS[kind].highest:
+                raise SourceError(f"{value} °C is out of range.")
             if not self._is_due(dev_id, value):
                 self._problems.pop(dev_id, None)
                 return
@@ -861,9 +808,10 @@ class FakedSensorFeed:
         :type schema: Mapping[str, Any]
         :returns: Of each its ``id``, ``kind``, ``type``, ``name``, the
             ``zone`` it was in, and the ``source`` it had; whether it was
-            ``seen`` since it was gone, whether it is ``lost``, and
-            ``since`` when nothing reported it (None while it is in a
-            list).
+            ``seen`` since it was gone, whether it is ``lost``, whether
+            it is ``missing`` (its zone is back without it, and its
+            controller was not power cycled yet), and ``since`` when
+            nothing reported it (None while it is in a list).
         :rtype: list[dict[str, Any]]
         """
         now = dt_util.utcnow()
@@ -879,6 +827,13 @@ class FakedSensorFeed:
                     since = last
                 if lost := now - since >= LOST_AFTER:
                     seen = False
+            missing = (
+                not (seen or lost or SZ_CYCLED in was)
+                # Also not among the devices that wait to be accepted.
+                and dev_id not in str(schema)
+                and now - self._missing.get(dev_id, now) >= MISSING_AFTER
+                and has_zone(schema, was[SZ_ZONE])
+            )
             found.append(
                 {
                     "id": dev_id,
@@ -887,6 +842,7 @@ class FakedSensorFeed:
                     "source": self.sources.get(dev_id),
                     "seen": seen,
                     "lost": lost,
+                    "missing": missing,
                     "since": since.isoformat() if since else None,
                 }
             )
