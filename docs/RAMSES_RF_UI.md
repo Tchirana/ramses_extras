@@ -706,10 +706,12 @@ devices and are not listed.
 | Status         | Buttons                                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | new            | **Accept**: add it to the schema. **Discard**: ignore it (after a confirmation).                                                                         |
+| discarded      | **Accept**: use it after all.                                                                                                                            |
 | accepted, lost | **Disable** / **Enable**: stop or start using it, it stays in the schema. **Remove**: take it out of the schema (after a confirmation).           |
 
 **Accept** and **Discard** are next to the status, the other buttons at the end of
-the row. A device that was a [faked sensor](#restore-a-faked-sensor) also has
+the row. Discarded one by mistake? Choose the **Discarded** filter and press
+**Accept**. A device that was a [faked sensor](#restore-a-faked-sensor) also has
 **Restore faked** next to its status, or only **Forget** when it is **lost**.
 
 These call the `ramses_cc` services, as its _Review discovered devices_ does. An
@@ -723,6 +725,26 @@ While there are new devices, a note at the top reminds you: **before you
 accept a device, check that it is bound to the right controller** (the
 _Bound to_ column). If it is not, you would have to correct it by hand in the
 schema; it is better to wait until the scan has worked it out.
+
+#### A controller that is not yours
+
+A neighbour's controller shows as new, and so does each of its valves and
+thermostats. Nothing uses them as long as you do not accept them. **Not mine** on
+the new controller discards it and all the new devices heard with it at once:
+
+<a href="ramses-rf-ui/devices-not-mine.png"><img src="ramses-rf-ui/devices-not-mine.png" width="900" alt="A new controller with the buttons Accept, Discard and Not mine, and three new devices bound to it"/></a>
+
+- It first shows the list. Check that none of them is yours: the scan can
+  have a device under the wrong controller.
+- It leaves out the devices you accepted, the ones in the schema and your faked
+  sensors.
+- The button is only there when new devices were heard with the controller.
+  Without them, **Discard** does the same.
+- A valve can be heard hours later. A note above the list then names the new
+  devices of a controller you discarded, or that has another owner in the
+  schema, with the same button.
+- To take it back, press **Accept** on each device under the **Discarded** filter,
+  the controller first.
 
 ### The accept order
 
