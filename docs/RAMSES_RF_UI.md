@@ -103,7 +103,7 @@ Each works without the others: with only the card on, the panel has no Heating t
 
 In **Enable/Disable Features** the ticks are right below **Heating Control**, as long as
 that one is ticked. So you choose them when you turn it on, and can change them there at
-any time. After a change, load the pages of Home Assistant that are open in a browser
+any time. The settings of **Heating Control** have the same three. After a change, load the pages of Home Assistant that are open in a browser
 again.
 
 <a href="ramses-rf-ui/settings-heating-ticks.png"><img src="ramses-rf-ui/settings-heating-ticks.png" width="900" alt="The list of features in the settings, with Heating Control ticked and its three ticks below it"/></a>
@@ -113,8 +113,7 @@ With **Turn on** on the overview you are asked for them first:
 <a href="ramses-rf-ui/heating-turn-on.png"><img src="ramses-rf-ui/heating-turn-on.png" width="900" alt="The question what to show of Heating Control, with three ticks and the buttons Cancel and Turn on"/></a>
 
 The Configure dialog of Home Assistant has them in a block below the list, also while
-Heating Control is off. They do nothing then. The settings of **Heating Control** itself
-have them too.
+Heating Control is off. They do nothing then.
 
 > [!NOTE]
 > In older versions the RAMSES RF UI was a feature that could be off. If you had it
@@ -1089,14 +1088,21 @@ services → Ramses Extras** or **RAMSES RF → Configure**), inside the panel. 
 at the top right opens them: a list of the sections, and the one you pick next to it.
 Press it again to close them: you are back on the tab you came from.
 
-<a href="ramses-rf-ui/extras-settings.png"><img src="ramses-rf-ui/extras-settings.png" width="900" alt="The settings with the group Ramses Extras, and the list of features with a checkbox for each"/></a>
+<a href="ramses-rf-ui/extras-settings.png"><img src="ramses-rf-ui/extras-settings.png" width="900" alt="The settings in groups, and the list of features with a checkbox for each"/></a>
 
-| Group             | Sections                                                                                        |
-| ----------------- | ----------------------------------------------------------------------------------------------- |
-| **Ramses Extras** | Enable/Disable Features, Advanced Settings, and one for each feature that is on and has options |
-| **Connection**    | Connection / Port, HGI Pool Management, Gateway configuration                                   |
-| **System**        | System schema, Review discovered devices, Review device health                                  |
-| **Tools**         | Advanced features, Packet log, Clear cache                                                      |
+| Group                    | Sections                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| **Extras Configuration** | Enable/Disable Features, Advanced Settings                                           |
+| **Ventilation**          | FAN Configuration, Hvac Fan Card, Humidity Control, Temperature Control, CO2 Control |
+| **Heating**              | Heating Control                                                                      |
+| **Debugger**             | Ramses Debugger                                                                      |
+| **Other**                | Floorplan Helper, Hello World                                                        |
+| **Connection**           | Connection / Port, HGI Pool Management, Gateway configuration                        |
+| **System**               | System schema, Review discovered devices, Review device health                       |
+| **Tools**                | Advanced features, Packet log, Clear cache                                           |
+
+The first five are of Ramses Extras. A feature is there while it is on, and a group while
+something is in it.
 
 - **Open on**, above the list: what you see first when you open the panel. Pick the
   overview, one of the components you have, or **The page I used last** (the settings do
@@ -1105,23 +1111,68 @@ Press it again to close them: you are back on the tab you came from.
   browser, so your phone and your computer can differ.
 - **Show examples**, below it: whether the overview has the examples of the
   [features that are off](#features-that-are-off). Kept in this browser too.
-- Opened from the overview, the group **Ramses Extras** comes first; from a component,
-  the groups of RAMSES RF. In the debugger ⚙ opens only the settings of the debugger.
-- _Enable/Disable Features_ has a checkbox for each feature, and below Heating Control
-  one for each [part of it](#enabling). When you turn something on or off, the question
-  before you leave lists what.
+- Opened from the overview, the groups of Ramses Extras come first; from a component,
+  those of RAMSES RF. In the debugger ⚙ opens only the settings of the debugger.
 - Under the name of a section is how it stands: how the gateway is connected, the
   number of gateways, controllers and zones, how often it scans, whether the
   device scan and the packet log are on. A blue number counts the new devices, an
-  orange one the devices that are lost, orphaned or have a weak signal.
-- Each field has its name and help next to it.
-- **Save** is grey until you change something in Gateway configuration, System
-  schema, Advanced features, Packet log or a section of Ramses Extras. The section then says **Not saved yet**,
+  orange one the devices that are lost, orphaned or have a weak signal. An orange dot
+  is for a section with [changes that are not saved](#changing-a-setting).
+
+The panel itself is not in the list of features: it is always on. The heating is
+there, as **Heating Control**: see [Enabling](#enabling).
+
+On a computer the open section stays in view next to the list while you scroll. On a phone
+the list comes first, and a section opens on top of it: ← or the browser's Back button
+returns to the list.
+
+### Changing a setting
+
+Every setting is a row: its name, what it is for, and the field next to it. On a phone
+the field is below the name, and the help is behind its ⓘ.
+
+**Enable/Disable Features**, **Advanced Settings**, **Heating Control** and the
+**Ramses Debugger** are saved together, from one bar:
+
+<a href="ramses-rf-ui/settings-rows.png"><img src="ramses-rf-ui/settings-rows.png" width="900" alt="The settings of the debugger as rows, with the group How much is kept open, and a bar with three changes that are not saved yet, by section"/></a>
+
+- What you changed has an orange line. The help says what the default is.
+- **Settings that are used less** are in groups, such as **Cache**. A group says what it is
+  set to; press it to open it. An orange dot is for a change in it that is not saved.
+- **Enable/Disable Features** has a checkbox for each feature, and below Heating Control
+  one for each [part of it](#enabling). The Device Simulator shows a warning when you tick
+  it: tick **I understand** to be able to save.
+- **Nothing is saved until you say so.** The bar at the bottom lists what you changed, of
+  all these sections together: what it was and what it becomes. × puts one back, × next
+  to the name of a section all of that section, and **Discard** everything. **Save** saves
+  them in one go. You can open another of these sections in between.
+- **When you turn a feature off** after changing something of it, that change is not
+  saved. The bar names what is left out; turn the feature on again to keep it.
+- **Something that cannot be** is red at once, and says between what it has to be. **Save**
+  is grey until it is right.
+- **Undo**, after saving, puts back what it was. It is there until you change something
+  else or leave these sections.
+- When you leave them with something that is not saved, it asks what to do: **Save**,
+  **Discard** or **Keep editing**, with a list of what you changed. When you close the
+  browser tab, the browser asks.
+- **Export config to YAML** and **Import config from YAML** are below the Advanced
+  Settings. An import replaces all settings of Ramses Extras: export them first.
+  The ticks of Heating Control and the settings of the debugger are not put back by an
+  import.
+
+Some numbers of the debugger are only read when Home Assistant starts. Their help says so.
+
+They are the same settings as in the Configure dialog of Home Assistant, which works as
+before.
+
+### The other sections
+
+All of `ramses_cc`, and the features of Ramses Extras that are not named above. Their
+rows look the same, but each section is saved by itself.
+
+- **Save** is grey until you change something. The section then says **Not saved yet**,
   and **Reset** drops your changes. **Save** stores the section (**Settings
-  saved.**) and shows it again with the stored values.
-- When you leave a section with something that is not saved, it asks what to do:
-  **Save**, **Discard** or **Keep editing**, with a list of what you changed. When you
-  close the browser tab, the browser asks.
+  saved.**) and shows it again with the stored values. Leaving it asks the same as above.
 - **Clear cache** has a red **Clear** button, grey until you pick what to clear.
 - When the page was hidden for more than about 5 minutes, the section is loaded
   again, with a note: anything you had not saved is gone.
@@ -1132,15 +1183,9 @@ Press it again to close them: you are back on the tab you came from.
 
 _A section of `ramses_cc`, with Home Assistant's own form fields._
 
-The panel itself is not in the list of features: it is always on. The heating is
-there, as **Heating Control**: see [Enabling](#enabling).
-
-On a phone the list comes first, and a section opens on top of it: ← or the
-browser's Back button returns to the list. The help of a field is behind its ⓘ.
-
-| The list                                                                                                         | A section                                                                                                              |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| <a href="ramses-rf-ui/settings-phone-list.png"><img src="ramses-rf-ui/settings-phone-list.png" width="240"/></a> | <a href="ramses-rf-ui/settings-phone-section.png"><img src="ramses-rf-ui/settings-phone-section.png" width="240"/></a> |
+| The list                                                                                                                                               | Saved from the bar                                                                                                                                                                                          | Saved by itself                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a href="ramses-rf-ui/settings-phone-list.png"><img src="ramses-rf-ui/settings-phone-list.png" width="240" alt="The list of sections on a phone"/></a> | <a href="ramses-rf-ui/settings-phone-rows.png"><img src="ramses-rf-ui/settings-phone-rows.png" width="240" alt="The settings of the debugger on a phone, with a group open and the bar at the bottom"/></a> | <a href="ramses-rf-ui/settings-phone-section.png"><img src="ramses-rf-ui/settings-phone-section.png" width="240" alt="A section of RAMSES RF on a phone"/></a> |
 
 ---
 
