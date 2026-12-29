@@ -27,7 +27,6 @@ const {
   adoptEarlyProps,
   esc,
   openItem,
-  bindHomeControls,
   homeBusy,
   noteOpening,
   defaultController,
@@ -4477,7 +4476,6 @@ export class RamsesRfUiPanel extends HTMLElement {
       }),
     );
     this._bindRow(root);
-    bindHomeControls(root, () => this._hass);
     this._bindAssign(root);
     root
       .querySelectorAll("[data-not-mine]")
