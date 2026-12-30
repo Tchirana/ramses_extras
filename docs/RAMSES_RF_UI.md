@@ -903,10 +903,10 @@ devices and are not listed.
 
 ### Accept, Discard, Enable, Disable, Remove
 
-| Status         | Buttons                                                                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| new            | **Accept**: add it to the schema. **Discard**: ignore it (after a confirmation).                                                        |
-| discarded      | **Accept**: use it after all. Not when it [never sent anything](#a-discarded-device-that-never-sent-anything).                          |
+| Status         | Buttons                                                                                                                                                                     |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| new            | **Accept**: add it to the schema. **Discard**: ignore it (after a confirmation).                                                                                            |
+| discarded      | **Accept**: use it after all. Not when it [never sent anything](#a-discarded-device-that-never-sent-anything).                                                              |
 | accepted, lost | **Disable** / **Enable**: stop or start using it, it stays in the schema. **Remove**: take it out of the schema (after a confirmation). Silent: also [**Keep**](#problems). |
 
 **Accept** and **Discard** are next to the status, the other buttons at the end of
@@ -1094,16 +1094,16 @@ Press it again to close them: you are back on the tab you came from.
 
 <a href="ramses-rf-ui/extras-settings.png"><img src="ramses-rf-ui/extras-settings.png" width="900" alt="The settings in groups, and the list of features with a checkbox for each"/></a>
 
-| Group                    | Sections                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------ |
-| **Extras Configuration** | Enable/Disable Features, Advanced Settings                                                 |
-| **Ventilation**          | FAN Configuration, Hvac Fan Card, Humidity Control, Temperature Control, CO2 Configuration |
-| **Heating**              | Heating Configuration                                                                      |
-| **Debugger**             | Ramses Debugger                                                                            |
-| **Other**                | Floorplan Helper, Hello World                                                              |
-| **Connection**           | Connection / Port, HGI Pool Management, Gateway configuration                              |
-| **System**               | System schema, Review discovered devices, Review device health                             |
-| **Tools**                | Advanced features, Packet log, Clear cache                                                 |
+| Group                    | Sections                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| **Extras Configuration** | Enable/Disable Features, Advanced Settings                                           |
+| **Ventilation**          | FAN Configuration, Hvac Fan Card, Humidity Control, Temperature Control, CO2 Control |
+| **Heating**              | Heating Configuration                                                                |
+| **Debugger**             | Ramses Debugger                                                                      |
+| **Other**                | Floorplan Helper, Hello World                                                        |
+| **Connection**           | Connection / Port, HGI Pool Management, Gateway configuration                        |
+| **System**               | System schema, Review discovered devices, Review device health                       |
+| **Tools**                | Advanced features, Packet log, Clear cache                                           |
 
 The first five are of Ramses Extras. A feature is there while it is on, and a group while
 something is in it.

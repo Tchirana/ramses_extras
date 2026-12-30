@@ -54,9 +54,9 @@ note: the following are tested with an Orcon WTW
 - **Hello World** - template feature, example to develop new features
 - **HVAC Fan Card** – advanced Lovelace card for FAN monitoring and control
 - **Humidity Control** – advanced humidity-based automation and entities
-- **CO2 Configuration** – CO2-based ventilation automation with high priority
+- **CO2 Control** – CO2-based ventilation automation with high priority
 - **Temp Control** – temperature-based bypass management (free cooling & heating retention)
-- **FAN Configuration (Sensor Control)** – central sensor mapping for Humidity Control + CO2 Configuration + Temp Control + HVAC Fan Card
+- **FAN Configuration (Sensor Control)** – central sensor mapping for Humidity Control + CO2 Control + Temp Control + HVAC Fan Card
 - **Ramses Debugger** – advanced debugging tools for Ramses RF protocol analysis
 - **RAMSES RF UI** – sidebar panel with all components (heating, ventilation, gateways, devices, debugger) and all settings in one place; always on
 - **Heating Configuration** – the heating in that panel (controllers, zones, hot water), with a dashboard card and a dashboard
@@ -643,9 +643,9 @@ example:
 3. Search for **"Ramses Extras"**
 4. Select which features to enable:
    - ✅ **Humidity Control** (works together with the hvac Fan Card)
-   - ✅ **CO2 Configuration** (high priority air quality control)
+   - ✅ **CO2 Control** (high priority air quality control)
    - ✅ **Temp Control** (temperature-based bypass management)
-   - ✅ **FAN Configuration (Sensor Control)** (shared sensor mapping for Humidity Control + CO2 Configuration + Temp Control + HVAC Fan Card)
+   - ✅ **FAN Configuration (Sensor Control)** (shared sensor mapping for Humidity Control + CO2 Control + Temp Control + HVAC Fan Card)
    - ✅ **Ramses Debugger** (advanced debugging tools for protocol analysis)
    - 🟡 **HVAC Fan Card**
 
