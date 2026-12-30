@@ -30,10 +30,11 @@ The current config model works for basic feature selection, but it will become h
 
 The target direction is a hybrid model:
 
-- frontend/config flow is the main way users create and edit config
+- the unified panel is the primary way users edit rich configuration
+- the Home Assistant config flow remains the initial setup and fallback surface
 - the backend keeps one structured internal config model
 - config should be exportable as strict YAML generated from the structured model
-- import should come later, after schema versioning and migrations are proven
+- import should use the same validated/versioned pipeline and never bypass structured validation
 - each feature owns its own config section within the shared model
 
 This means YAML should not be the only primary configuration path, but it should become a first-class debugging and sharing format.
@@ -360,6 +361,38 @@ Recommended direction:
 
 ## Config flow and frontend direction
 
+## Unified settings surface inventory
+
+Inventory for https://github.com/wimpie70/ramses_extras/issues/453.
+The classes below are deliberately separate: config-entry options are user
+configuration, device/feature-matrix state is enablement, entity-backed
+values are runtime-editable mirrors, runtime control state is transient, and
+appliance parameters belong to the device integration unless a feature owns
+an explicit mirror.
+
+| Surface | Where the truth lives | Unified panel state | Next step |
+| --- | --- | --- | --- |
+| Integration advanced settings | Flat config-entry options | Exposed directly as rows | Keep as-is |
+| Feature and Heating visibility switches | `enabled_features`, matrix-related feature state and flat config-entry options | Exposed directly as rows | Keep as-is |
+| Humidity Control | Per-device config-entry options plus device/feature matrix; overrun also has number/select entity mirrors | Exposed per compatible fan; scalar saves reload the entry so mirrors and automations use the saved values | Longer term, make the entity mirror ownership explicit or remove duplication |
+| Temperature Control | Per-device config-entry options plus device/feature matrix; desired speed also has a select entity mirror | Exposed per compatible fan; scalar saves reload the entry | Longer term, make the entity mirror ownership explicit or remove duplication |
+| CO2 Control | Per-device config-entry options plus device/feature matrix; thresholds and hysteresis also have number entity mirrors | Exposed per compatible fan; scalar saves reload the entry | Longer term, make the entity mirror ownership explicit or remove duplication |
+| FAN Configuration (`sensor_control`) | Nested canonical config-entry options for sources, derived-sensor inputs, area sensors, aggregation, zones and remote bindings | Still exposed through its embedded feature-owned options-flow editor | Do not flatten into scalar rows. Migrate only when the broader device/collection editor can represent repeated mappings without duplicating truth |
+| HVAC Fan Card | No integration-level configuration; runtime/appliance controls are entities or RAMSES RF/device state | Informational options-flow surface remains | No migration needed |
+| Ramses Debugger | Flat config-entry options | Exposed directly as rows | Keep as-is |
+| Heating Control | Flat visibility options | Exposed directly as rows | Real heating-control ownership remains in https://github.com/wimpie70/ramses_extras/issues/450 |
+| Floorplan Helper | Editor choice in config-entry options; spatial plan and marker layout belong to the selected editor/plan | Embedded feature-owned options-flow editor remains | Expose the scalar editor choice later if useful; do not copy plan contents into integration options |
+| Hello World | No meaningful configuration beyond feature enablement | Informational/options-flow surface remains | No migration needed |
+| Device Status Card | No meaningful configuration beyond feature enablement | No feature settings section is needed | No migration needed |
+| Device Simulator | Runtime simulation/scenario state and feature-owned websocket editors, not static config-entry options | Feature enablement/warning is exposed; simulator operation stays in its own panel | Do not write runtime simulation state as settings |
+
+The concrete FAN Configuration migration path is therefore deliberate: keep
+the existing embedded editor as the transitional exposure, then replace it
+with a feature-owned collection/device editor under the broader settings UX
+work in https://github.com/wimpie70/ramses_extras/issues/437. It should not
+be forced through the scalar per-device settings mechanism, because its
+sources, areas, zones and remote bindings are repeated structured objects.
+
 ## Near-term UI direction
 
 The near-term editor should remain config-flow/options-flow based, because it is the fastest path that fits Home Assistant conventions.
@@ -452,7 +485,7 @@ This should come after the model is stable, not before.
 ## Decisions made
 
 - The first export format should be strict YAML generated from the structured model.
-- Import should come later, after migrations are proven.
+- YAML import should remain validated through schema versioning, migrations, and feature validators.
 - Remote binding and zones are edited under a FAN-oriented configuration area, by evolving the `sensor_control` UX to the broader `FAN Configuration` concept (completed March 2026).
 - During the transition, `sensor_control` should follow Option C: config flows persist canonical `ramses_extras.features.sensor_control` while mirroring legacy top-level `sensor_control` until legacy storage is retired.
 - Shared discovery results from `ramses_cc` should be treated as hints and not persisted unless explicitly accepted into config.
@@ -463,7 +496,7 @@ This should come after the model is stable, not before.
 
 ## Status
 
-**Last Updated:** March 2026
+**Last Updated:** December 2026
 
 The hybrid configuration strategy has been largely implemented:
 
@@ -471,7 +504,7 @@ The hybrid configuration strategy has been largely implemented:
 - **Phase 2 (Framework enablement):** ✅ Complete - all core helpers in `framework/helpers/config/`
 - **Phase 3 (First consumers):** ✅ `sensor_control` migrated, `remote_binding` and `zones` implemented
 - **Phase 4 (Support/debug tooling):** ✅ YAML export, debugger visibility, validation framework complete
-- **Phase 5 (Advanced editing):** 🔄 Pending - validated YAML import ready, richer frontend editing deferred
+- **Phase 5 (Advanced editing):** 🔄 In progress - validated YAML import ready; the first unified-panel settings editing slice landed in PR 443, with richer/device-scoped editors and full migration still open
 
 ### Key implementation locations
 
@@ -481,6 +514,7 @@ The hybrid configuration strategy has been largely implemented:
 | Migration | `framework/helpers/config/migration.py` |
 | Validation | `framework/helpers/config/validation.py`, `import_validation.py` |
 | Export | `framework/helpers/config/export.py` |
+| Settings metadata/store | `framework/helpers/config/settings.py`, `settings_store.py` |
 | Zones | `framework/helpers/zones.py`, `zone_adapters.py`, `zone_coordinator.py` |
 | Remote binding | `features/sensor_control/remote_binding_yaml.py` |
 | Zone config | `features/sensor_control/zones_yaml.py` |

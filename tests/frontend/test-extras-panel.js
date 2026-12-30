@@ -1564,7 +1564,12 @@ describe('What is a small screen', () => {
 
 describe('The debugger', () => {
   // Stand-ins for the cards of the ramses_debugger feature.
-  const CARDS = ['ramses-log-explorer', 'ramses-traffic-analyser', 'ramses-packet-log-explorer'];
+  const CARDS = [
+    'ramses-log-explorer',
+    'ramses-traffic-analyser',
+    'ramses-packet-log-explorer',
+    'ramses-debug-downloads',
+  ];
   const card = () => $('#feature-slot').firstElementChild;
   const tab = (name) => $(`nav:not(.parts) [data-tab="${name}"]`);
   let made;
@@ -1681,8 +1686,8 @@ describe('The debugger', () => {
   test('has a page for each card, and only the open one is there', async () => {
     await open();
     await click(box('Debugger'));
-    expect(inner()).toEqual(['log', 'traffic', 'packet-log']);
-    expect(innerNames()).toEqual(['Log', 'Traffic', 'Packet log']);
+    expect(inner()).toEqual(['log', 'traffic', 'packet-log', 'downloads']);
+    expect(innerNames()).toEqual(['Log', 'Traffic', 'Packet log', 'Downloads']);
     expect(card().id).toBe('ramses-log-explorer');
     expect(card().setConfig).toHaveBeenCalledWith({ name: 'ramses-log-explorer' });
     expect(card().hass).toBe(hass);
@@ -1692,12 +1697,14 @@ describe('The debugger', () => {
     expect(root.querySelector('#ramses-log-explorer')).toBeNull();
     await click(tab('packet-log'));
     expect(card().id).toBe('ramses-packet-log-explorer');
-    expect(made.length).toBe(3);
+    await click(tab('downloads'));
+    expect(card().id).toBe('ramses-debug-downloads');
+    expect(made.length).toBe(4);
 
     // The same card again: it still has what the user picked.
     await click(tab('log'));
     expect(card()).toBe(made[0]);
-    expect(made.length).toBe(3);
+    expect(made.length).toBe(4);
   });
 
   test('only the open card gets the new states', async () => {
@@ -1760,7 +1767,7 @@ describe('The debugger', () => {
     await click(box('Debugger'));
     expect(title()).toBe('Debugger');
     expect($('.parts')).toBeNull();
-    expect(inner()).toEqual(['log', 'traffic', 'packet-log']);
+    expect(inner()).toEqual(['log', 'traffic', 'packet-log', 'downloads']);
     await click(arrow());
     expect(boxes()).toContain('Debugger');
   });
@@ -1823,11 +1830,11 @@ describe('The Device Simulator contribution', () => {
     made = [];
     defaultGet = customElements.get.getMockImplementation();
     customElements.get.mockImplementation((name) =>
-      name === 'device-simulator-card' ? class {} : defaultGet(name)
+      name?.startsWith('device-simulator-') ? class {} : defaultGet(name)
     );
     const real = document.createElement.bind(document);
     create = jest.spyOn(document, 'createElement').mockImplementation((name) => {
-      if (name !== 'device-simulator-card') return real(name);
+      if (!name.startsWith('device-simulator-')) return real(name);
       const el = real('div');
       el.id = name;
       el.getDefaultConfig = () => ({});
@@ -1862,10 +1869,63 @@ describe('The Device Simulator contribution', () => {
 
     await click(box('Simulator'));
     expect(inner()).toEqual([]);
-    expect($('#feature-slot').firstElementChild.id).toBe('device-simulator-card');
+    expect($('#feature-slot').firstElementChild.id).toBe('device-simulator-profiles-card');
   });
 
-  test('shares one configured workspace card across its shell pages', async () => {
+  test('connects a contribution card before giving it hass', async () => {
+    const connectedWhenHass = [];
+    const originalCreate = create.getMockImplementation();
+    create.mockImplementation((tag) => {
+      const el = originalCreate(tag);
+      if (tag === 'device-simulator-profiles-card') {
+        Object.defineProperty(el, 'hass', {
+          configurable: true,
+          set() {
+            connectedWhenHass.push(el.isConnected);
+          },
+        });
+      }
+      return el;
+    });
+
+    await open();
+    await click(box('Simulator'));
+
+    expect(connectedWhenHass).toContain(true);
+  });
+
+  test('does not give a disconnected contribution card hass before it can resume', async () => {
+    const connectedWhenHass = [];
+    const originalCreate = create.getMockImplementation();
+    create.mockImplementation((tag) => {
+      const el = originalCreate(tag);
+      if (tag === 'device-simulator-profiles-card') {
+        Object.defineProperty(el, 'hass', {
+          configurable: true,
+          set() {
+            connectedWhenHass.push(el.isConnected);
+          },
+        });
+      }
+      return el;
+    });
+
+    await open();
+    await click(box('Simulator'));
+    connectedWhenHass.length = 0;
+    await click($('.parts [data-tab="overview"]'));
+    expect(made[0].isConnected).toBe(false);
+
+    panel.hass = hass;
+    await wait();
+    expect(connectedWhenHass).toEqual([]);
+
+    await click(box('Simulator'));
+    expect(connectedWhenHass).toContain(true);
+    expect(connectedWhenHass).not.toContain(false);
+  });
+
+  test('mounts separate unconfigured section cards on its shell pages', async () => {
     await open();
     await click(box('Simulator'));
     expect(inner()).toEqual([
@@ -1877,19 +1937,15 @@ describe('The Device Simulator contribution', () => {
     ]);
     expect(innerNames()).toEqual(['Profiles', 'Scenarios', 'Options', 'Devices', 'Events']);
     expect(made.length).toBe(1);
-    expect(made[0].setConfig).toHaveBeenLastCalledWith({
-      simulator_tab: 'profiles',
-      hide_tabs: true,
-    });
+    expect(made[0].id).toBe('device-simulator-profiles-card');
+    expect(made[0].setConfig).toHaveBeenLastCalledWith({});
 
     const tab = (name) => $(`nav:not(.parts) [data-tab="${name}"]`);
     await click(tab('simulator-scenarios'));
-    expect($('#feature-slot').firstElementChild).toBe(made[0]);
-    expect(made.length).toBe(1);
-    expect(made[0].setConfig).toHaveBeenLastCalledWith({
-      simulator_tab: 'scenarios',
-      hide_tabs: true,
-    });
+    expect(made.length).toBe(2);
+    expect(made[1].id).toBe('device-simulator-scenarios-card');
+    expect($('#feature-slot').firstElementChild).toBe(made[1]);
+    expect(made[1].setConfig).toHaveBeenLastCalledWith({});
   });
 });
 
