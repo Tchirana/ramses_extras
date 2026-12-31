@@ -35,7 +35,8 @@
             "data": {
               "heating_control_page": "Heating page in the RAMSES RF UI",
               "ramses_rf_ui_card": "Heating card for Home Assistant dashboards",
-              "heating_control_dashboard": "Heating dashboard in Home Assistant"
+              "heating_control_dashboard": "Heating dashboard in Home Assistant",
+              "heating_control_schedules": "Schedules and setpoints on the card and dashboard"
             }
           }
         }
@@ -53,6 +54,7 @@
         "menu_options": {
           "features": "Enable/Disable Features",
           "advanced_settings": "Advanced Settings",
+          "panel_ui": "User Interface",
           "feature_humidity_control": "Feature: Humidity Control",
           "feature_hvac_fan_card": "Feature: Hvac Fan Card",
           "feature_hello_world": "Feature: Hello World",
@@ -106,7 +108,8 @@
         "data": {
           "heating_control_page": "Heating page in the RAMSES RF UI",
           "ramses_rf_ui_card": "Heating card for Home Assistant dashboards",
-          "heating_control_dashboard": "Heating dashboard in Home Assistant"
+          "heating_control_dashboard": "Heating dashboard in Home Assistant",
+          "heating_control_schedules": "Schedules and setpoints on the card and dashboard"
         }
       },
       "feature_ramses_debugger": {

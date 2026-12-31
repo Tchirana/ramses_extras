@@ -35,7 +35,8 @@
             "data": {
               "heating_control_page": "Pagina Heating in de RAMSES RF UI",
               "ramses_rf_ui_card": "Heating-kaart voor dashboards van Home Assistant",
-              "heating_control_dashboard": "Heating-dashboard in Home Assistant"
+              "heating_control_dashboard": "Heating-dashboard in Home Assistant",
+              "heating_control_schedules": "Schema's en setpoints op de kaart en het dashboard"
             }
           }
         }
@@ -53,6 +54,7 @@
         "menu_options": {
           "features": "Functies In/Ausschakelen",
           "advanced_settings": "Geavanceerde Instellingen",
+          "panel_ui": "Gebruikersinterface",
           "feature_humidity_control": "Feature: Humidity Control",
           "feature_hvac_fan_card": "Feature: Hvac Fan Card",
           "feature_hello_world": "Feature: Hello World",
@@ -106,7 +108,8 @@
         "data": {
           "heating_control_page": "Pagina Heating in de RAMSES RF UI",
           "ramses_rf_ui_card": "Heating-kaart voor dashboards van Home Assistant",
-          "heating_control_dashboard": "Heating-dashboard in Home Assistant"
+          "heating_control_dashboard": "Heating-dashboard in Home Assistant",
+          "heating_control_schedules": "Schema's en setpoints op de kaart en het dashboard"
         }
       },
       "feature_ramses_debugger": {

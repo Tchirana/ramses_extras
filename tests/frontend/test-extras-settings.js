@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 
 import '../../custom_components/ramses_extras/features/ramses_rf_ui/frontend/ramses-extras-panel.js';
 import * as debuggerPanelModule from '../../custom_components/ramses_extras/features/ramses_debugger/www/ramses_debugger/panel-contribution.js';
+import * as sensorPanelModule from '../../custom_components/ramses_extras/features/sensor_control/www/sensor_control/panel-contribution.js';
 
 const { options: TEXTS } = JSON.parse(
   readFileSync(
@@ -30,6 +31,7 @@ const DESCRIBED = readFileSync(
 );
 const WS = 'ramses_extras/ramses_rf_ui';
 const DEBUGGER_PANEL = { feature_id: 'ramses_debugger', module: 'panel-contribution.js' };
+const SENSOR_PANEL = { feature_id: 'sensor_control', module: 'panel-contribution.js' };
 const PANEL_SETTINGS = [
   {
     feature_id: 'heating_control',
@@ -42,6 +44,22 @@ const PANEL_SETTINGS = [
   {
     feature_id: 'hvac_fan_card',
     icon: 'M4 14h16v6H4zM8 17h.01M12 17h.01M12 14v-4M8.5 7a5 5 0 0 1 7 0M6 4.5a8.5 8.5 0 0 1 12 0',
+  },
+  {
+    feature_id: 'sensor_control',
+    icon: 'M4 14h16v6H4zM8 17h.01M12 17h.01M12 14v-4M8.5 7a5 5 0 0 1 7 0M6 4.5a8.5 8.5 0 0 1 12 0',
+  },
+  {
+    feature_id: 'ramses_rf_ui',
+    settings_sections: [
+      {
+        step_id: 'panel_ui',
+        label: 'User Interface',
+        group: 'extras',
+        after: 'advanced_settings',
+        icon: 'M4 5h16v11H4zM10 20h4M12 16v4',
+      },
+    ],
   },
 ];
 const PANEL_EXAMPLES = [
@@ -66,12 +84,31 @@ const useDebuggerContribution = () => {
     },
   };
 };
+/** Give the panel the FAN Configuration contribution module. */
+const useSensorContribution = () => {
+  window.ramsesExtras = {
+    ...(window.ramsesExtras ?? {}),
+    featureModules: {
+      ...(window.ramsesExtras?.featureModules ?? {}),
+      'sensor_control/panel-contribution.js': sensorPanelModule,
+    },
+  };
+};
+/** Enable FAN Configuration and let the panel load its small contribution. */
+const useFanConfiguration = () => {
+  on.add('sensor_control');
+  useSensorContribution();
+  if (!tree.panel_contributions.some((m) => m.feature_id === 'sensor_control'))
+    tree.panel_contributions.push(SENSOR_PANEL);
+};
 const POLL = 'ramses_debugger_default_poll_ms';
 const DASHBOARD = 'heating_control_dashboard';
 const DEBUGGER = 'Ramses Debugger';
 const ADVANCED = 'Advanced Settings';
+const UI = 'User Interface';
 /** One that is still a form of the options flow, and a field in it. */
 const FAN = 'Hvac Fan Card';
+const FAN_CONFIG = 'FAN Configuration';
 const SPEED = 'max_speed';
 const FEATURES = 'Enable/Disable Features';
 const HEATING = 'Heating Configuration';
@@ -80,6 +117,7 @@ const OTHER_OPTIONS = ['config', 'packet_log'];
 const GROUPS = {
   'Extras Configuration': ['features', 'advanced_settings'],
   Ventilation: [
+    'feature_sensor_control',
     'feature_hvac_fan_card',
     'feature_humidity_control',
     'feature_temp_control',
@@ -87,6 +125,12 @@ const GROUPS = {
   ],
   Heating: ['feature_heating_control'],
   Debugger: ['feature_ramses_debugger'],
+};
+const GROUP_IDS = {
+  'Extras Configuration': 'extras',
+  Ventilation: 'ventilation',
+  Heating: 'heating',
+  Debugger: 'debugger',
 };
 const CARDS = ['ramses-log-explorer', 'ramses-traffic-analyser', 'ramses-packet-log-explorer'];
 
@@ -123,11 +167,17 @@ const FEATURE_OPTIONS = [
 const field = (name, value, more = {}) => ({ name, optional: true, default: value, ...more });
 const select = (options, more = {}) => ({ selector: { select: { options, ...more } } });
 /** What to show of the heating: the page, the card and the dashboard. */
-const PARTS = ['heating_control_page', 'ramses_rf_ui_card', 'heating_control_dashboard'];
+const PARTS = [
+  'heating_control_page',
+  'ramses_rf_ui_card',
+  'heating_control_dashboard',
+  'heating_control_schedules',
+];
 const PART_NAMES = [
   'Heating page in the RAMSES RF UI',
   'Heating card for Home Assistant dashboards',
   'Heating dashboard in Home Assistant',
+  'Schedules and setpoints on the card and dashboard',
 ];
 const partsForm = () => PARTS.map((name) => field(name, saved[name] ?? true, { type: 'boolean' }));
 const extrasForm = (id) => {
@@ -144,9 +194,49 @@ const extrasForm = (id) => {
     ];
   return [];
 };
+const SENSOR_FANS = [
+  { value: '32:123456', label: 'Living room fan' },
+  { value: '32:654321', label: 'Bathroom fan' },
+];
+const sensorDeviceForm = () => [
+  field(
+    'device_id',
+    select(
+      SENSOR_FANS.map((fan) => ({ ...fan })),
+      { mode: 'dropdown' }
+    )
+  ),
+];
+const sensorGroupForm = () => [
+  field(
+    'action',
+    select(
+      [
+        { value: 'internal_fan_sensors', label: 'Internal fan sensors' },
+        { value: 'area_sensors', label: 'Area sensors' },
+        { value: 'aggregation', label: 'Multi-sensor aggregation' },
+        { value: 'zones', label: 'Zones' },
+        { value: 'rems', label: 'REMs' },
+        { value: 'done', label: 'Finish editing device' },
+      ],
+      { mode: 'list' }
+    )
+  ),
+];
+const sensorInternalForm = () => [
+  field(
+    'indoor_temperature_kind',
+    select([{ value: 'internal', label: 'Internal' }], { mode: 'dropdown' })
+  ),
+  field(
+    'indoor_humidity_kind',
+    select([{ value: 'internal', label: 'Internal' }], { mode: 'dropdown' })
+  ),
+];
 const groupsNow = () =>
   Object.entries(GROUPS)
     .map(([name, steps]) => ({
+      id: GROUP_IDS[name],
       name,
       steps: steps.filter((s) => !s.startsWith('feature_') || on.has(s.replace('feature_', ''))),
     }))
@@ -176,9 +266,16 @@ const answer = (flow, body) => {
     const id = body.next_step_id;
     if (id === broken) return go(menuOf(domain));
     if (domain === 'ramses_cc') return form(id, [field('every', 60, { type: 'integer' })]);
+    if (id === 'feature_sensor_control') return form('feature_config', sensorDeviceForm());
     return form(id, extrasForm(id));
   }
   if (domain === 'ramses_cc') return { type: 'create_entry' };
+  if (flow.step === 'feature_config') {
+    if (body.device_id) return form('feature_config', sensorGroupForm());
+    if (body.action === 'internal_fan_sensors') return form('feature_config', sensorInternalForm());
+    if ('indoor_temperature_kind' in body) return form('feature_config', sensorGroupForm());
+    return form('feature_config', sensorGroupForm());
+  }
   if (flow.step === 'features') {
     const { features } = body;
     Object.assign(flow, { features, parts: body.heating_control ?? {} });
@@ -332,6 +429,9 @@ const makeHass = () => ({
 });
 
 const wait = (ms = 20) => jest.advanceTimersByTimeAsync(ms);
+const settle = async () => {
+  for (let n = 0; n < 50; n += 1) await Promise.resolve();
+};
 const $ = (sel) => root.querySelector(sel);
 const $$ = (sel) => [...root.querySelectorAll(sel)];
 const words = (el) => el.textContent.replace(/\s+/g, ' ').trim();
@@ -343,6 +443,13 @@ const gear = () => $('#open-settings');
 const tab = (id) => $(`[data-tab="${id}"]`);
 const labels = () => $$('.nav-item').map((el) => words(el.querySelector('.nav-label')));
 const item = (label) => $$('.nav-item').find((el) => words(el).includes(label));
+const panelUi = () => $('.panel-ui-settings');
+const openOn = () => panelUi()?.querySelector('#panel-open-on');
+const openPanelUi = async () => {
+  if (!$('.settings')) await click(gear());
+  await click(item('User Interface'));
+  await settle();
+};
 const heading = () => words($('.settings-head h2'));
 const form = (name) => $$('ha-form').find((f) => f.schema[0].name === name);
 const valueOf = (name) => form(name).data[name];
@@ -456,14 +563,20 @@ beforeEach(() => {
   const real = customElements.get.bind(customElements);
   jest.spyOn(customElements, 'get').mockImplementation((name) => {
     if (name === 'ha-form') return HTMLElement;
-    // The cards of the debugger have their own tests.
-    if (CARDS.includes(name)) return class {};
+    // The cards and feature workspaces have their own tests.
+    if (CARDS.includes(name) || name === 'ramses-fan-configuration') return class {};
     return real(name);
   });
   const make = document.createElement.bind(document);
   jest.spyOn(document, 'createElement').mockImplementation((name) => {
     const el = make(name);
     if (CARDS.includes(name)) el.setConfig = () => {};
+    if (name === 'ramses-fan-configuration') {
+      el.setConfig = (config) => {
+        el._config = config;
+      };
+      el.openTarget = jest.fn(() => true);
+    }
     return el;
   });
 });
@@ -485,6 +598,7 @@ describe('The list of the settings', () => {
     expect(labels()).toEqual([
       FEATURES,
       ADVANCED,
+      UI,
       FAN,
       HEATING,
       DEBUGGER,
@@ -500,9 +614,28 @@ describe('The list of the settings', () => {
       'Connection',
       'Tools',
     ]);
-    expect($$('.nav-item .nav-icon svg').length).toBe(7);
+    expect($$('.nav-item .nav-icon svg').length).toBe(8);
     // No way out of the panel is needed any more.
     expect($$('main a')).toEqual([]);
+  });
+
+  test('embeds FAN Configuration as a lazy settings editor, not as a main tab', async () => {
+    useFanConfiguration();
+    await open();
+    await click(gear());
+
+    expect(labels()).toContain(FAN_CONFIG);
+    expect(tab('fan-configuration')).toBeNull();
+
+    await click(item(FAN_CONFIG));
+    await settle();
+    await wait();
+
+    expect(heading()).toBe(FAN_CONFIG);
+    const editor = $('.feature-settings-editor')?.firstElementChild;
+    expect(editor).not.toBeNull();
+    expect(editor.tagName.toLowerCase()).toBe('ramses-fan-configuration');
+    expect(editor._config).toEqual({ embedded: true });
   });
 
   test('starts with Ramses Extras from the overview, else with RAMSES RF', async () => {
@@ -642,7 +775,7 @@ describe('The list of the settings', () => {
       press(HEATING);
       // What to show of it, all of it on.
       expect(partsRow().hidden).toBe(false);
-      expect(PART_NAMES.map((name) => tick(name).checked)).toEqual([true, true, true]);
+      expect(PART_NAMES.map((name) => tick(name).checked)).toEqual([true, true, true, true]);
       press(PART_NAMES[2]);
       expect(on.has('heating_control')).toBe(false);
       await pressBar('Save');
@@ -673,7 +806,7 @@ describe('The list of the settings', () => {
         await click(turn(HEAT));
         expect(words($('.dialog h2'))).toBe('Turn on Heating Configuration');
         expect(ticks().map((el) => words(el.parentElement))).toEqual(PART_NAMES);
-        expect(ticks().map((el) => el.checked)).toEqual([true, true, true]);
+        expect(ticks().map((el) => el.checked)).toEqual([true, true, true, true]);
         expect(on.has(HEAT)).toBe(false);
 
         // Another state comes in: what was picked stays.
@@ -682,12 +815,12 @@ describe('The list of the settings', () => {
         panel.hass = { ...hass, states: { 'sensor.other': { state: '1' } } };
         panel._render();
         await wait(1100);
-        expect(ticks().map((el) => el.checked)).toEqual([true, false, true]);
+        expect(ticks().map((el) => el.checked)).toEqual([true, false, true, true]);
 
         await answerWith('Turn on');
         expect(asked()).toBeNull();
         expect(on.has(HEAT)).toBe(true);
-        expect(PARTS.map((part) => saved[part])).toEqual([true, false, true]);
+        expect(PARTS.map((part) => saved[part])).toEqual([true, false, true, true]);
         expect(words(turn(HEAT))).toBe('Turning on…');
         expect(flows.size).toBe(0);
       });
@@ -1301,7 +1434,7 @@ describe('The features', () => {
 
   test('are saved from the bar, and can be undone there', async () => {
     await openPage();
-    const all = [FEATURES, ADVANCED, FAN, HEATING, DEBUGGER, 'cc config', 'cc packet_log'];
+    const all = [FEATURES, ADVANCED, UI, FAN, HEATING, DEBUGGER, 'cc config', 'cc packet_log'];
     press(DEBUGGER);
     press('CO2 Control');
     expect(listed()).toEqual(['CO2 Control: off on', `${DEBUGGER}: on off`]);
@@ -1342,7 +1475,7 @@ describe('The features', () => {
     expect(row.previousElementSibling.contains(tick(HEATING))).toBe(true);
     expect(row.getAttribute('aria-label')).toBe('What to show of Heating Configuration');
     expect(row.hidden).toBe(false);
-    expect(PART_NAMES.map((name) => tick(name).checked)).toEqual([true, false, true]);
+    expect(PART_NAMES.map((name) => tick(name).checked)).toEqual([true, false, true, true]);
     expect(row.scrollIntoView).not.toHaveBeenCalled();
 
     press(HEATING);
@@ -1366,7 +1499,7 @@ describe('The features', () => {
     // Marked in the list at both.
     expect($$('.nav-item:has(.nav-dot) .nav-label').map(words)).toEqual([FEATURES, HEATING]);
     await click(item(HEATING));
-    expect(PARTS.map(valueOf)).toEqual([true, false, true]);
+    expect(PARTS.map(valueOf)).toEqual([true, false, true, true]);
     await pressBar('Save');
     expect(sent).toEqual([{ features: {}, options: { ramses_rf_ui_card: false }, understood: {} }]);
     expect($('.nav-dot')).toBeNull();
@@ -1674,6 +1807,131 @@ describe('Settings as rows', () => {
     expect(heading()).toBe('Temperature Control');
     expect(fold('Living room fan').open).toBe(true);
     expect(window.Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  test('the embedded FAN workspace absorbs the separate control sections', async () => {
+    useFanConfiguration();
+    useTemperatureDevices();
+    await open();
+    await click(gear());
+    await click(item(FAN_CONFIG));
+    await settle();
+    await wait();
+
+    expect(labels()).toContain(FAN_CONFIG);
+    expect(labels()).not.toContain('Temperature Control');
+    expect(labels()).not.toContain('Humidity Control');
+    expect(labels()).not.toContain('CO2 Control');
+    const firstEditor = $('.feature-settings-editor')?.firstElementChild;
+    panel._settings._render();
+    expect($('.feature-settings-editor')?.firstElementChild).toBe(firstEditor);
+
+    root.dispatchEvent(
+      new window.CustomEvent('ramses-extras-open-settings', {
+        detail: {
+          domain: 'ramses_extras',
+          section: 'feature_temp_control',
+          deviceId: '32:123456',
+        },
+      })
+    );
+    await wait(100);
+
+    expect($('.settings')).not.toBeNull();
+    expect(heading()).toBe(FAN_CONFIG);
+    const editor = $('.feature-settings-editor')?.firstElementChild;
+    expect(editor.openTarget).toHaveBeenCalledWith({
+      section: 'feature_temp_control',
+      deviceId: '32:123456',
+    });
+  });
+
+  test('a deep link into an absorbed section starts its owning workspace', async () => {
+    useFanConfiguration();
+    useTemperatureDevices();
+    await open();
+
+    root.dispatchEvent(
+      new window.CustomEvent('ramses-extras-open-settings', {
+        detail: {
+          domain: 'ramses_extras',
+          section: 'feature_humidity_control',
+          deviceId: '32:123456',
+        },
+      })
+    );
+    await wait(100);
+    await settle();
+
+    expect(heading()).toBe(FAN_CONFIG);
+    const editor = $('.feature-settings-editor')?.firstElementChild;
+    expect(editor.openTarget).toHaveBeenCalledWith({
+      section: 'feature_humidity_control',
+      deviceId: '32:123456',
+    });
+  });
+
+  test('a section open while its absorbing editor arrives moves to that editor', async () => {
+    on.add('sensor_control');
+    useTemperatureDevices();
+    await openPage('Temperature Control');
+    expect(heading()).toBe('Temperature Control');
+
+    useSensorContribution();
+    tree.panel_contributions.push(SENSOR_PANEL);
+    panel._tree.panel_contributions.push(SENSOR_PANEL);
+    panel._syncPanelContributions();
+    await settle();
+    await wait(100);
+
+    expect([...panel._settingsEditorRegistry.keys()]).toContain('feature_sensor_control');
+    expect(heading()).toBe(FAN_CONFIG);
+    expect(labels()).not.toContain('Temperature Control');
+  });
+
+  test('unsaved embedded-editor changes are guarded when another settings page opens', async () => {
+    useFanConfiguration();
+    useTemperatureDevices();
+    await open();
+    await click(gear());
+    await click(item(FAN_CONFIG));
+    await settle();
+    await wait();
+    const editor = $('.feature-settings-editor')?.firstElementChild;
+    editor.dirty = true;
+    editor.changes = () => ['FAN Configuration: unsaved changes in Internal fan sensors'];
+    editor.discard = jest.fn(() => {
+      editor.dirty = false;
+    });
+
+    await click(item(FAN));
+    expect(dialog()).not.toBeNull();
+    expect(changes()).toContain('FAN Configuration: unsaved changes in Internal fan sensors');
+
+    await say('Discard');
+    expect(editor.discard).toHaveBeenCalled();
+    expect(heading()).toBe(FAN);
+  });
+
+  test('saving only embedded-editor changes refreshes the panel data', async () => {
+    useFanConfiguration();
+    await open();
+    await click(gear());
+    await click(item(FAN_CONFIG));
+    await settle();
+    await wait();
+    const editor = $('.feature-settings-editor')?.firstElementChild;
+    editor.dirty = true;
+    editor.save = jest.fn(async () => {
+      editor.dirty = false;
+      return true;
+    });
+    const savedPanel = jest.spyOn(panel, '_settingsSaved');
+
+    await panel._settings._page.save();
+
+    expect(editor.save).toHaveBeenCalled();
+    expect(savedPanel).toHaveBeenCalled();
   });
 
   test('write numbers as Home Assistant does', async () => {
@@ -2026,7 +2284,7 @@ describe('The gear in the debugger', () => {
     expect(heading()).toBe(DEBUGGER);
     expect(valueOf(POLL)).toBe(1);
     expect($$('.nav-item')).toEqual([]);
-    expect($('#open-on')).toBeNull();
+    expect($('.panel-ui-settings')).toBeNull();
     expect($('.settings-back')).toBeNull();
     // Still in the debugger, with its pages next to it.
     expect(words($('.parts .on'))).toBe('Debugger');
@@ -2146,9 +2404,9 @@ describe('The gear in the debugger', () => {
 
   test('is not the page used last', async () => {
     await open();
-    await click(gear());
-    $('#open-on').value = 'last';
-    $('#open-on').dispatchEvent(new window.Event('change'));
+    await openPanelUi();
+    openOn().value = 'last';
+    openOn().dispatchEvent(new window.Event('change'));
     await click(tab('traffic') ?? tab('log'));
     await click(gear());
     panel.disconnectedCallback();
@@ -2172,6 +2430,9 @@ describe('The gear in the debugger', () => {
     await click(gear());
     expect($('.settings').classList.contains('in-section')).toBe(false);
     expect(labels()[0]).toBe(FEATURES);
-    expect($('#open-on')).not.toBeNull();
+    expect(openOn()).toBeUndefined();
+    await click(item('User Interface'));
+    await settle();
+    expect(openOn()).not.toBeNull();
   });
 });

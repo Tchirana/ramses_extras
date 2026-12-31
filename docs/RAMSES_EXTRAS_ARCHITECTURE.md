@@ -1658,10 +1658,24 @@ Contract rules:
 - A part with one page does not get a second navigation row: its main panel
   tab already opens that page. Page-level badges for such contributions
   belong on the part instead.
-- `settingsTab` and `settingsSection` only say which feature-owned options
-  section the gear opens. The shell still hosts the standard options flow;
-  richer feature-owned configuration editors can later use the same
-  contribution boundary.
+- `settingsTab` and `settingsSection` say which feature-owned options section
+  the gear opens. The shell still hosts the standard options flow unless the
+  part also declares `settingsPage`.
+- `settingsPage` is a lazy feature-owned settings editor declaration with
+  `element`, a simple `.js` `module`, and optional static `config`. The shell
+  imports and mounts it inside the matching settings section, supplies
+  `hass`, and uses its optional `dirty`, `changes()`, `save()` and
+  `discard()` interface for the settings unsaved-changes guard. While the
+  same section is drawn again during navigation, the shell reuses the same
+  stateful editor element rather than discarding its in-progress edit. It may
+  also declare `absorbsSections`: backend-described settings step ids that
+  the editor owns and presents inside its own workspace. The shell hides
+  those absorbed entries from the gear navigation so they are not duplicated;
+  deep links to them are redirected to the owning editor and passed to its
+  optional `openTarget({ section, deviceId })` method. The backend
+  description and save API remain the single source of truth. A part whose
+  `pages` is empty but which declares `settingsPage` is configuration-only:
+  it does not become a top-level operational panel tab.
 - Feature modules must not import panel-shell internals. Reusable primitives
   belong in framework frontend helpers or in the shell's documented
   contribution loader. Feature-specific rendering, labels, examples,
@@ -1681,13 +1695,21 @@ feature-owned and are imported lazily only when opened.
 Feature-owned panel metadata uses the same boundary:
 
 - `panel_settings` declares presentation metadata for the feature's options
-  section (its `icon`). It is presentation-only, so the backend reads it for
-  available features even when the feature itself is disabled. The shell must
-  not hardcode feature icons or settings behaviour.
+  section (its `icon`). It may also declare `settings_sections` for
+  panel-local settings sections that are not config-entry options: their
+  `step_id`, stable settings-group id, optional `after` step, `icon` and
+  fallback `label`. That is navigation/presentation metadata only; the owning
+  frontend editor decides how the values are stored and applied. All of this
+  is presentation-only, so the backend reads it for available features even
+  when the feature itself is disabled. The shell must not hardcode feature
+  icons or settings behaviour.
 - `settings_contribution` declares the feature's sections on the settings
   page and the group they are in, and optionally its own settings as rows
-  (see `framework/helpers/config/settings.py`). A section without rows stays
-  a form of the options flow. A feature may also declare `device_settings`:
+  (see `framework/helpers/config/settings.py`). The settings websocket
+  exposes each group's stable id beside its display name, so panel-local
+  navigation metadata does not depend on translated group names. A section
+  without rows stays a form of the options flow. A feature may also declare
+  `device_settings`:
   the framework then lists compatible devices, treats the `enabled` key as
   device/feature-matrix state, validates the other keys as feature-owned
   per-device config-entry options, and saves feature, matrix and option
